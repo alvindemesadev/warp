@@ -7,7 +7,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -48,7 +48,7 @@ pub fn supports_block_cloning(path: &str) -> bool {
         if drive.is_empty() {
             return false;
         }
-        let root = format!(r"{}\", drive.trim_end_matches(':'));
+        let root = crate::preflight::drive_root(&drive);
         let wide_root: Vec<u16> = root.encode_utf16().chain(std::iter::once(0)).collect();
         let mut flags: u32 = 0;
         unsafe {
@@ -147,11 +147,42 @@ pub fn clone_file_cow(_src: &Path, _dst: &Path) -> Result<(), std::io::Error> {
 }
 
 /// High-speed native copy of a single file using Win32 CopyFileExW with unbuffered fallback.
+/// Returns `Ok(Some(bytes))` when copied (including 0-byte files) and `Ok(None)` when skipped.
 pub fn copy_file_direct(
     src: &Path,
     dst: &Path,
     skip_existing: bool,
-) -> Result<u64, std::io::Error> {
+) -> Result<Option<u64>, std::io::Error> {
+    copy_file_direct_cancellable(src, dst, skip_existing, None)
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn cancel_progress_routine(
+    _total_file_size: i64,
+    _total_bytes_transferred: i64,
+    _stream_size: i64,
+    _stream_bytes_transferred: i64,
+    _dw_stream_number: u32,
+    _dw_callback_reason: windows::Win32::Storage::FileSystem::LPPROGRESS_ROUTINE_CALLBACK_REASON,
+    _h_source_file: HANDLE,
+    _h_destination_file: HANDLE,
+    lp_data: *const std::ffi::c_void,
+) -> u32 {
+    if !lp_data.is_null() {
+        let cancelled = &*(lp_data as *const AtomicBool);
+        if cancelled.load(Ordering::Relaxed) {
+            return 1; // PROGRESS_CANCEL
+        }
+    }
+    0 // PROGRESS_CONTINUE
+}
+
+fn copy_file_direct_cancellable(
+    src: &Path,
+    dst: &Path,
+    skip_existing: bool,
+    cancel_flag: Option<&AtomicBool>,
+) -> Result<Option<u64>, std::io::Error> {
     let meta = src.metadata()?;
     let size = meta.len();
 
@@ -170,13 +201,19 @@ pub fn copy_file_direct(
             flags |= COPY_FILE_NO_BUFFERING;
         }
 
+        let progress_cb: windows::Win32::Storage::FileSystem::LPPROGRESS_ROUTINE =
+            if cancel_flag.is_some() { Some(cancel_progress_routine) } else { None };
+        let progress_data = cancel_flag
+            .map(|f| f as *const AtomicBool as *const std::ffi::c_void)
+            .unwrap_or(std::ptr::null());
+
         let mut cancel = BOOL(0);
         let res = unsafe {
             CopyFileExW(
                 PCWSTR(src_wide.as_ptr()),
                 PCWSTR(dst_wide.as_ptr()),
-                None,
-                None,
+                progress_cb,
+                Some(progress_data),
                 Some(&mut cancel as *mut BOOL),
                 flags,
             )
@@ -185,7 +222,7 @@ pub fn copy_file_direct(
         if res.is_err() {
             let err = std::io::Error::last_os_error();
             if skip_existing && err.raw_os_error() == Some(80) {
-                return Ok(0);
+                return Ok(None);
             }
             if flags & COPY_FILE_NO_BUFFERING != 0 {
                 let retry_flags = flags & !COPY_FILE_NO_BUFFERING;
@@ -193,8 +230,8 @@ pub fn copy_file_direct(
                     CopyFileExW(
                         PCWSTR(src_wide.as_ptr()),
                         PCWSTR(dst_wide.as_ptr()),
-                        None,
-                        None,
+                        progress_cb,
+                        Some(progress_data),
                         Some(&mut cancel as *mut BOOL),
                         retry_flags,
                     )
@@ -206,20 +243,25 @@ pub fn copy_file_direct(
                 return Err(err);
             }
         }
-        Ok(size)
+        Ok(Some(size))
     }
 
     #[cfg(not(windows))]
     {
-        fs::copy(src, dst)
+        let _ = cancel_flag;
+        if skip_existing && dst.exists() {
+            return Ok(None);
+        }
+        fs::copy(src, dst).map(Some)
     }
 }
 
-/// Recursively discovers and pre-creates destination directory skeleton in bulk.
-pub fn precreate_directories(
+/// Recursively discovers and pre-creates destination directory skeleton,
+/// returning `(src, dst, size)` sorted largest-first for balanced work-stealing.
+fn precreate_directories_sized(
     src_root: &Path,
     dst_root: &Path,
-) -> Result<Vec<(PathBuf, PathBuf)>, std::io::Error> {
+) -> Result<Vec<(PathBuf, PathBuf, u64)>, std::io::Error> {
     let mut file_pairs = Vec::new();
     let mut dir_stack = vec![(src_root.to_path_buf(), dst_root.to_path_buf())];
 
@@ -241,14 +283,27 @@ pub fn precreate_directories(
                     if ft.is_dir() {
                         dir_stack.push((path, target));
                     } else if ft.is_file() {
-                        file_pairs.push((path, target));
+                        let sz = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                        file_pairs.push((path, target, sz));
                     }
                 }
             }
         }
     }
 
+    file_pairs.sort_unstable_by_key(|b| std::cmp::Reverse(b.2));
     Ok(file_pairs)
+}
+
+/// Recursively discovers and pre-creates destination directory skeleton in bulk.
+pub fn precreate_directories(
+    src_root: &Path,
+    dst_root: &Path,
+) -> Result<Vec<(PathBuf, PathBuf)>, std::io::Error> {
+    Ok(precreate_directories_sized(src_root, dst_root)?
+        .into_iter()
+        .map(|(s, d, _)| (s, d))
+        .collect())
 }
 
 /// Statistics outcome of a native direct transfer.
@@ -274,57 +329,59 @@ pub fn run_native_transfer(
     let src_path = Path::new(src_dir);
     let dst_path = Path::new(dst_dir);
 
-    // Check for Block Cloning support
+    // Check for Block Cloning support. Like the production path, require an
+    // exact drive match — a string prefix would accept a different volume.
+    let src_drive = crate::preflight::extract_drive(src_dir);
     let use_cow = supports_block_cloning(dst_dir)
-        && src_path.starts_with(crate::preflight::extract_drive(dst_dir));
+        && !src_drive.is_empty()
+        && src_drive == crate::preflight::extract_drive(dst_dir);
 
-    let file_pairs = precreate_directories(src_path, dst_path)?;
+    let file_pairs = Arc::new(precreate_directories_sized(src_path, dst_path)?);
     let total_files = file_pairs.len() as u32;
 
     let transferred = Arc::new(AtomicU32::new(0));
     let skipped = Arc::new(AtomicU32::new(0));
     let failed = Arc::new(AtomicU32::new(0));
     let bytes_done = Arc::new(AtomicU64::new(0));
+    let cursor = Arc::new(AtomicUsize::new(0));
 
-    let num_threads = workers.clamp(2, 16);
-    let chunks: Vec<Vec<(PathBuf, PathBuf)>> =
-        file_pairs.chunks((file_pairs.len() / num_threads).max(1)).map(|c| c.to_vec()).collect();
-
+    let num_threads = workers.clamp(2, 16).min(file_pairs.len().max(1));
     let mut handles = Vec::new();
 
-    for chunk in chunks {
+    for _ in 0..num_threads {
+        let pairs = Arc::clone(&file_pairs);
+        let next_idx = Arc::clone(&cursor);
         let is_cancel = Arc::clone(&is_cancelled);
         let t_count = Arc::clone(&transferred);
         let s_count = Arc::clone(&skipped);
         let f_count = Arc::clone(&failed);
         let b_done = Arc::clone(&bytes_done);
 
-        let handle = std::thread::spawn(move || {
-            for (src, dst) in chunk {
-                if is_cancel.load(Ordering::Relaxed) {
-                    break;
-                }
+        let handle = std::thread::spawn(move || loop {
+            if is_cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+            let Some((src, dst, sz_hint)) = pairs.get(idx) else { break };
 
-                if use_cow {
-                    if let Ok(()) = clone_file_cow(&src, &dst) {
-                        let sz = src.metadata().map(|m| m.len()).unwrap_or(0);
-                        t_count.fetch_add(1, Ordering::Relaxed);
-                        b_done.fetch_add(sz, Ordering::Relaxed);
-                        continue;
-                    }
+            if use_cow && !(skip_existing && dst.exists()) {
+                if let Ok(()) = clone_file_cow(src, dst) {
+                    t_count.fetch_add(1, Ordering::Relaxed);
+                    b_done.fetch_add(*sz_hint, Ordering::Relaxed);
+                    continue;
                 }
+            }
 
-                match copy_file_direct(&src, &dst, skip_existing) {
-                    Ok(sz) if sz > 0 => {
-                        t_count.fetch_add(1, Ordering::Relaxed);
-                        b_done.fetch_add(sz, Ordering::Relaxed);
-                    }
-                    Ok(_) => {
-                        s_count.fetch_add(1, Ordering::Relaxed);
-                    }
-                    Err(_) => {
-                        f_count.fetch_add(1, Ordering::Relaxed);
-                    }
+            match copy_file_direct_cancellable(src, dst, skip_existing, Some(&is_cancel)) {
+                Ok(Some(sz)) => {
+                    t_count.fetch_add(1, Ordering::Relaxed);
+                    b_done.fetch_add(sz, Ordering::Relaxed);
+                }
+                Ok(None) => {
+                    s_count.fetch_add(1, Ordering::Relaxed);
+                }
+                Err(_) => {
+                    f_count.fetch_add(1, Ordering::Relaxed);
                 }
             }
         });
@@ -349,30 +406,34 @@ pub fn run_native_transfer(
 pub fn warp_file_op_native(
     window: tauri::Window,
     control: &crate::TransferControl,
-    source: String,
-    _destination: String,
-    effective_dest: String,
-    mode: String,
-    conflict: String,
-    verify: bool,
+    req: &crate::TransferRequest,
     workers: usize,
     total_bytes: u64,
-    _total_files: u32,
 ) -> Result<crate::WarpSummary, String> {
     use tauri::Emitter;
 
     let start = Instant::now();
-    let skip_existing = conflict == "skip";
-    let is_move = mode == "move";
+    let skip_existing = req.conflict == "skip";
+    let is_move = req.mode == "move";
 
-    let src_path = Path::new(&source);
-    let dst_path = Path::new(&effective_dest);
+    // Same free-space gate as the sequential/parallel engines — the native
+    // path must not be a way around it.
+    crate::preflight::ensure_free_space(&req.destination, &req.effective_dest, total_bytes)?;
 
-    let use_cow = supports_block_cloning(&effective_dest)
-        && src_path.starts_with(crate::preflight::extract_drive(&effective_dest));
+    let src_path = Path::new(&req.source);
+    let dst_path = Path::new(&req.effective_dest);
 
-    let file_pairs = precreate_directories(src_path, dst_path)
-        .map_err(|e| format!("Failed to create directories: {e}"))?;
+    // Block cloning only works within one volume; compare the drives directly
+    // instead of a loose string-prefix check.
+    let same_volume = !crate::preflight::extract_drive(&req.source).is_empty()
+        && crate::preflight::extract_drive(&req.source)
+            == crate::preflight::extract_drive(&req.effective_dest);
+    let use_cow = same_volume && supports_block_cloning(&req.effective_dest);
+
+    let file_pairs = Arc::new(
+        precreate_directories_sized(src_path, dst_path)
+            .map_err(|e| format!("Failed to create directories: {e}"))?,
+    );
     let total_discovered = file_pairs.len() as u32;
 
     let transferred = Arc::new(AtomicU32::new(0));
@@ -380,142 +441,179 @@ pub fn warp_file_op_native(
     let failed = Arc::new(AtomicU32::new(0));
     let bytes_done = Arc::new(AtomicU64::new(0));
     let last_file = Arc::new(std::sync::Mutex::new(String::new()));
+    let cursor = Arc::new(AtomicUsize::new(0));
 
-    let num_threads = workers.clamp(2, 16);
-    let chunks: Vec<Vec<(PathBuf, PathBuf)>> =
-        file_pairs.chunks((file_pairs.len() / num_threads).max(1)).map(|c| c.to_vec()).collect();
-
-    let win_progress = window.clone();
-    let b_done_p = Arc::clone(&bytes_done);
-    let t_count_p = Arc::clone(&transferred);
-    let l_file_p = Arc::clone(&last_file);
+    let num_threads = workers.clamp(2, 16).min(file_pairs.len().max(1));
     let is_done = Arc::new(AtomicBool::new(false));
-    let is_done_reporter = Arc::clone(&is_done);
 
-    let cancelled_flag = Arc::new(AtomicBool::new(false));
-    let paused_flag = Arc::new(AtomicBool::new(false));
+    // Scoped threads so the workers read `control` directly: cancel and pause
+    // are honoured mid-transfer, exactly like the robocopy engines.
+    std::thread::scope(|scope| {
+        let reporter = {
+            let win_progress = window.clone();
+            let b_done_p = Arc::clone(&bytes_done);
+            let t_count_p = Arc::clone(&transferred);
+            let l_file_p = Arc::clone(&last_file);
+            let is_done_reporter = Arc::clone(&is_done);
+            scope.spawn(move || {
+                let mut last_emit = Instant::now();
+                let mut last_bytes = 0u64;
+                let mut last_files = 0u32;
+                let mut throttle = crate::progress::EmitThrottle::new();
+                while !is_done_reporter.load(Ordering::Relaxed) {
+                    std::thread::sleep(std::time::Duration::from_millis(60));
+                    let cur_bytes = b_done_p.load(Ordering::Relaxed);
+                    let cur_files = t_count_p.load(Ordering::Relaxed);
+                    if cur_bytes == last_bytes && cur_files == last_files {
+                        continue;
+                    }
+                    let now = Instant::now();
+                    let pct = if total_bytes > 0 {
+                        crate::overall_pct(cur_bytes, total_bytes)
+                    } else {
+                        crate::overall_pct(cur_files as u64, total_discovered as u64)
+                    };
+                    if !throttle.should_emit(pct, now) {
+                        continue;
+                    }
+                    let elapsed_sec = now.duration_since(last_emit).as_secs_f64();
+                    let cur_name = l_file_p.lock().unwrap_or_else(|e| e.into_inner()).clone();
 
-    let reporter = std::thread::spawn(move || {
-        let mut last_emit = Instant::now();
-        let mut last_bytes = 0u64;
-        while !is_done_reporter.load(Ordering::Relaxed) {
-            std::thread::sleep(std::time::Duration::from_millis(60));
-            let now = Instant::now();
-            let elapsed_sec = now.duration_since(last_emit).as_secs_f64();
-            let cur_bytes = b_done_p.load(Ordering::Relaxed);
-            let cur_files = t_count_p.load(Ordering::Relaxed);
-            let cur_name = l_file_p.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    let speed_bps = if elapsed_sec > 0.0 {
+                        ((cur_bytes.saturating_sub(last_bytes)) as f64 / elapsed_sec) as u64
+                    } else {
+                        0
+                    };
+                    last_bytes = cur_bytes;
+                    last_files = cur_files;
+                    last_emit = now;
 
-            let speed_bps = if elapsed_sec > 0.0 {
-                ((cur_bytes.saturating_sub(last_bytes)) as f64 / elapsed_sec) as u64
-            } else {
-                0
-            };
-            last_bytes = cur_bytes;
-            last_emit = now;
+                    let _ = win_progress.emit(
+                        "warp-progress",
+                        crate::WarpProgress {
+                            percentage: pct,
+                            current_file: cur_name,
+                            speed: crate::fmt_speed(speed_bps),
+                            files_done: cur_files,
+                            files_total: total_discovered,
+                            indeterminate: false,
+                            bytes_per_sec: speed_bps,
+                            bytes_done: cur_bytes,
+                            total_bytes,
+                            active_workers: num_threads as u32,
+                            shards_done: 0,
+                            shards_total: 0,
+                        },
+                    );
+                }
+            })
+        };
 
-            let pct = if total_bytes > 0 {
-                crate::overall_pct(cur_bytes, total_bytes)
-            } else {
-                crate::overall_pct(cur_files as u64, total_discovered as u64)
-            };
+        let mut handles = Vec::new();
+        for _ in 0..num_threads {
+            let pairs = Arc::clone(&file_pairs);
+            let next_idx = Arc::clone(&cursor);
+            let t_count = Arc::clone(&transferred);
+            let s_count = Arc::clone(&skipped);
+            let f_count = Arc::clone(&failed);
+            let b_done = Arc::clone(&bytes_done);
+            let l_file = Arc::clone(&last_file);
+            let win_err = window.clone();
 
-            let _ = win_progress.emit(
-                "warp-progress",
-                crate::WarpProgress {
-                    percentage: pct,
-                    current_file: cur_name,
-                    speed: crate::fmt_speed(speed_bps),
-                    files_done: cur_files,
-                    files_total: total_discovered,
-                    indeterminate: false,
-                    bytes_per_sec: speed_bps,
-                    bytes_done: cur_bytes,
-                    total_bytes,
-                    active_workers: num_threads as u32,
-                    shards_done: 0,
-                    shards_total: 0,
-                },
-            );
-        }
-    });
-
-    let mut handles = Vec::new();
-    for chunk in chunks {
-        let t_count = Arc::clone(&transferred);
-        let s_count = Arc::clone(&skipped);
-        let f_count = Arc::clone(&failed);
-        let b_done = Arc::clone(&bytes_done);
-        let l_file = Arc::clone(&last_file);
-        let c_flag = Arc::clone(&cancelled_flag);
-        let p_flag = Arc::clone(&paused_flag);
-
-        let handle = std::thread::spawn(move || {
-            for (src, dst) in chunk {
-                if c_flag.load(Ordering::Relaxed) {
+            handles.push(scope.spawn(move || loop {
+                // Cancel/pause live on TransferControl — the same state the
+                // Cancel and Pause buttons mutate.
+                if control.is_cancelled() {
                     break;
                 }
-
-                while p_flag.load(Ordering::Relaxed) && !c_flag.load(Ordering::Relaxed) {
+                while control.is_paused() && !control.is_cancelled() {
                     std::thread::sleep(std::time::Duration::from_millis(100));
                 }
+                if control.is_cancelled() {
+                    break;
+                }
+                let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                let Some((src, dst, sz_hint)) = pairs.get(idx) else { break };
 
                 let fname =
                     src.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                 if let Ok(mut g) = l_file.try_lock() {
-                    *g = fname;
+                    *g = fname.clone();
                 }
 
-                if use_cow {
-                    if let Ok(()) = clone_file_cow(&src, &dst) {
-                        let sz = src.metadata().map(|m| m.len()).unwrap_or(0);
+                if use_cow && !(skip_existing && dst.exists()) {
+                    if let Ok(()) = clone_file_cow(src, dst) {
                         t_count.fetch_add(1, Ordering::Relaxed);
-                        b_done.fetch_add(sz, Ordering::Relaxed);
+                        b_done.fetch_add(*sz_hint, Ordering::Relaxed);
                         if is_move {
-                            let _ = fs::remove_file(&src);
+                            let _ = fs::remove_file(src);
                         }
                         continue;
                     }
                 }
 
-                match copy_file_direct(&src, &dst, skip_existing) {
-                    Ok(sz) if sz > 0 => {
+                match copy_file_direct_cancellable(
+                    src,
+                    dst,
+                    skip_existing,
+                    Some(&control.cancelled),
+                ) {
+                    Ok(Some(sz)) => {
                         t_count.fetch_add(1, Ordering::Relaxed);
                         b_done.fetch_add(sz, Ordering::Relaxed);
+                        // Only remove a source file once it landed.
                         if is_move {
-                            let _ = fs::remove_file(&src);
+                            let _ = fs::remove_file(src);
                         }
                     }
-                    Ok(_) => {
+                    Ok(None) => {
                         s_count.fetch_add(1, Ordering::Relaxed);
                     }
-                    Err(_) => {
+                    Err(e) => {
                         f_count.fetch_add(1, Ordering::Relaxed);
+                        let msg = format!("{fname} — {e}");
+                        let _ = win_err.emit("warp-error", msg.clone());
+                        crate::log_event(&format!("native copy failed: {msg}"));
                     }
                 }
-            }
-        });
-        handles.push(handle);
-    }
+            }));
+        }
 
-    for h in handles {
-        let _ = h.join();
-    }
+        for h in handles {
+            let _ = h.join();
+        }
 
-    is_done.store(true, Ordering::Relaxed);
-    let _ = reporter.join();
+        is_done.store(true, Ordering::Relaxed);
+        let _ = reporter.join();
+    });
 
-    if is_move && !control.is_cancelled() {
-        let _ = fs::remove_dir_all(&source);
-    }
-
-    let dur_ms = start.elapsed().as_millis() as u64;
     let final_transferred = transferred.load(Ordering::Relaxed);
     let final_skipped = skipped.load(Ordering::Relaxed);
     let final_failed = failed.load(Ordering::Relaxed);
     let final_bytes = bytes_done.load(Ordering::Relaxed);
-
     let is_cancel = control.is_cancelled();
+
+    // Move cleanup records trash for Undo and removes only directories left fully empty.
+    // Unlike remove_dir_all this can never delete a source file that was skipped,
+    // locked, or failed to copy.
+    if is_move && final_failed == 0 && !is_cancel {
+        crate::trash::log_trash(&req.mode, &req.source, &req.effective_dest, vec![]);
+        crate::remove_empty_dirs(Path::new(&req.source));
+    }
+
+    let mut verified = false;
+    let mut verify_mismatches = 0u32;
+    let mut verify_mode_used = String::new();
+    if req.verify && !is_move && final_failed == 0 && !is_cancel {
+        let _ = window.emit("warp-verifying", ());
+        let (mismatches, used) =
+            crate::verify::verify_with_mode(&req.source, &req.effective_dest, &req.verify_mode);
+        verify_mismatches = mismatches;
+        verify_mode_used = used;
+        verified = true;
+    }
+
+    let dur_ms = start.elapsed().as_millis() as u64;
     let exit_code = if is_cancel {
         -1
     } else if final_failed > 0 {
@@ -535,11 +633,16 @@ pub fn warp_file_op_native(
         bytes_transferred: final_bytes,
         cancelled: is_cancel,
         error_code: exit_code,
-        error_message: String::new(),
-        verified: verify,
-        verify_mismatches: 0,
+        error_message: if exit_code == 8 {
+            crate::robocopy_exit_message(8).unwrap_or_default()
+        } else {
+            String::new()
+        },
+        verified,
+        verify_mismatches,
         workers_used: num_threads as u32,
         retried_ok: 0,
+        verify_mode: verify_mode_used,
     })
 }
 
@@ -582,6 +685,34 @@ mod tests {
 
         assert_eq!(fs::read_to_string(dst.join("a.txt")).unwrap(), "hello native");
         assert_eq!(fs::read_to_string(dst.join("sub1/b.txt")).unwrap(), "hello sub");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_zero_byte_file_counts_as_transferred_not_skipped() {
+        let root = temp_test_dir("zero_byte");
+        let src = root.join("src");
+        let dst = root.join("dst");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("empty.txt"), b"").unwrap();
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let res =
+            run_native_transfer(src.to_str().unwrap(), dst.to_str().unwrap(), 2, true, cancel)
+                .unwrap();
+
+        assert_eq!(res.transferred, 1);
+        assert_eq!(res.skipped, 0);
+        assert!(dst.join("empty.txt").exists());
+
+        // Second run with skip_existing=true should skip the existing 0-byte file.
+        let cancel2 = Arc::new(AtomicBool::new(false));
+        let res2 =
+            run_native_transfer(src.to_str().unwrap(), dst.to_str().unwrap(), 2, true, cancel2)
+                .unwrap();
+        assert_eq!(res2.transferred, 0);
+        assert_eq!(res2.skipped, 1);
 
         let _ = fs::remove_dir_all(&root);
     }

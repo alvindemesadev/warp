@@ -1,8 +1,25 @@
 // Transfer-related helpers — extracted from +page.svelte for testability.
 // Types live in ./types (single source of truth); re-exported for compat.
-import type { Mode, Conflict } from "./types";
+import type { Mode, Conflict, WarpSummary } from "./types";
 
 export type { Mode, Conflict };
+
+/** Construct a failed WarpSummary when a transfer cannot start or returns no result. */
+export function emptyErrorSummary(errorMessage: string): WarpSummary {
+  return {
+    totalFiles: 0,
+    transferred: 0,
+    skipped: 0,
+    failed: 0,
+    durationMs: 0,
+    bytesTransferred: 0,
+    cancelled: false,
+    errorCode: -1,
+    errorMessage,
+    verified: false,
+    verifyMismatches: 0,
+  };
+}
 
 /** Parallel worker choices for the segmented control. 0 = Auto. */
 export const WORKER_OPTIONS = [

@@ -1,7 +1,7 @@
 # 004 — Balanced Sharding (Plan A + Conditional Plan B)
 
-**Status:** Implemented — 2026-08-31 (`shards.rs:34 partition_balanced`, `lib.rs:2115` wired)  
-**Related:** `shards.rs:34 partition`, `shards.rs:93 should_split`, `pool.rs:363 resolve_workers_for`, `lib.rs:2115` two-phase Sync
+**Status:** Implemented — 2026-08-31 (`shards.rs:73 partition_balanced`, `coordinator.rs:655` wired)  
+**Related:** `shards.rs:63 partition`, `shards.rs:261 should_split`, `pool.rs:346 resolve_workers_for`, `coordinator.rs:655` two-phase Sync
 
 ## Summary
 
@@ -18,7 +18,7 @@ Current sharding is **directory-based**:
 
 Result for `20 / 60 / 10 / 400 MB` (flat `400 MB` folder with 1000 files, no subdirs):
 
-- Shards = `[20, 60, 10, 400]` → workers = 4 (or 8 but 4 busy) → tail = `400 MB` single-thread time, other workers idle early. Queue `VecDeque<Shard>` `lib.rs:2138` helps only between shards, not inside a shard.
+- Shards = `[20, 60, 10, 400]` → workers = 4 (or 8 but 4 busy) → tail = `400 MB` single-thread time, other workers idle early. Queue `VecDeque<Shard>` `coordinator.rs:655` helps only between shards, not inside a shard.
 
 ## Proposed: Hybrid
 
@@ -53,20 +53,20 @@ Tune: `1.3×` too eager (splits on mild skew), `2.0×` too lazy (misses `180/90/
 
 ## Speed Analysis
 
-| Workload                                                     | Plan A                                                                  | Plan B                                                | Winner                 |
-| ------------------------------------------------------------ | ----------------------------------------------------------------------- | ----------------------------------------------------- | ---------------------- |
-| Many small/medium dirs (6–20 dirs, each 20–100 MB, balanced) | `~total/W` balanced already, 1 scan, `W` spawns                         | Same buckets, no trigger, same as A                   | **A** (tie, less code) |
-| One flat monster `400 MB` in `490 MB` total, `W=4`           | Tail `400` → wall `~400/MBps`                                           | `4×100` → wall `~100/MBps` → **~3–4× faster** on NVMe | **B**                  |
-| Tiny job `<400 files` or `<256 MiB`                          | Gated to `1` by `should_attempt_parallel` `lib.rs:1147` + `pool.rs:374` | Same gate                                             | Tie (sequential wins)  |
-| USB (`W=2, /MT:4`) or Network (`W=3`)                        | Bus bottleneck, A already saturates                                     | Extra shards don't increase bus → overhead            | **A**                  |
-| Large file single (5 GB ISO)                                 | Not sharded (file-level, not dir) — out of scope                        | Would need chunked file copy (future)                 | N/A                    |
+| Workload                                                     | Plan A                                                                        | Plan B                                                | Winner                 |
+| ------------------------------------------------------------ | ----------------------------------------------------------------------------- | ----------------------------------------------------- | ---------------------- |
+| Many small/medium dirs (6–20 dirs, each 20–100 MB, balanced) | `~total/W` balanced already, 1 scan, `W` spawns                               | Same buckets, no trigger, same as A                   | **A** (tie, less code) |
+| One flat monster `400 MB` in `490 MB` total, `W=4`           | Tail `400` → wall `~400/MBps`                                                 | `4×100` → wall `~100/MBps` → **~3–4× faster** on NVMe | **B**                  |
+| Tiny job `<400 files` or `<256 MiB`                          | Gated to `1` by `should_attempt_parallel` `coordinator.rs:26` + `pool.rs:346` | Same gate                                             | Tie (sequential wins)  |
+| USB (`W=2, /MT:4`) or Network (`W=3`)                        | Bus bottleneck, A already saturates                                           | Extra shards don't increase bus → overhead            | **A**                  |
+| Large file single (5 GB ISO)                                 | Not sharded (file-level, not dir) — out of scope                              | Would need chunked file copy (future)                 | N/A                    |
 
 ## Correctness
 
 - Disjointness preserved: Plan A by dir, Plan B by file set within one dir prefix → still `shards::partition` invariant `union == all files, no overlap` (`shards.rs:223` test).
 - Long paths: chunk uses `to_long_path` `lib.rs:315`.
 - Symlinks/junctions: still skipped (`is_symlink`, `/XJ /XJD`).
-- Filter (`*.tmp; node_modules`): chunk respects `parse_filter` + `matches_filter` `lib.rs:1947` — filtered names not counted in `est_bytes`, not chunked.
+- Filter (`*.tmp; node_modules`): chunk respects `parse_filter` + `matches_filter` `engine_seq.rs:10` — filtered names not counted in `est_bytes`, not chunked.
 - Throttle: still hard gate `1` (`pool.rs:374`), B never triggers when `throttle>0`.
 
 ## Risks & Mitigations
@@ -82,8 +82,8 @@ Tune: `1.3×` too eager (splits on mild skew), `2.0×` too lazy (misses `180/90/
 
 ## Implementation (done)
 
-- `shards.rs:34` `partition_balanced(source, dest, workers)` — Plan A sort largest-first, Plan B file-chunk split for flat monster (`max > 1.5×avg`, `k=ceil(max/avg) clamp 2..6`, bin-pack files descending). New `Shard.chunk_files: Option<Vec<String>>` + `run_file_chunk_shard` `lib.rs:1907` (direct `std::fs::copy` per file, respects pause/cancel, `Tracker`, `skip_conflict`).
-- `lib.rs:2193` `transfer_parallel` now tries `partition_balanced` when `workers>1`; falls back to `partition`.
+- `shards.rs:34` `partition_balanced(source, dest, workers)` — Plan A sort largest-first, Plan B file-chunk split for flat monster (`max > 1.5×avg`, `k=ceil(max/avg) clamp 2..6`, bin-pack files descending). New `Shard.chunk_files: Option<Vec<String>>` + `run_file_chunk_shard` `coordinator.rs:285` (direct `std::fs::copy` per file, respects pause/cancel, `Tracker`, `skip_conflict`).
+- `coordinator.rs:655` `transfer_parallel` now tries `partition_balanced` when `workers>1`; falls back to `partition`.
 - Tests: `cargo test` 44 passed, `shard_files` handles chunks.
 
 ## Next Steps

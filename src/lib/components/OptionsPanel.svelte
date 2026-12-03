@@ -1,11 +1,12 @@
 <script lang="ts">
-  import type { Conflict, FolderMode } from "$lib/types";
+  import type { Conflict, FolderMode, VerifyMode } from "$lib/types";
   import { WORKER_OPTIONS, normalizeThrottleInput } from "$lib/transfer";
   let {
     folderMode = $bindable("into"),
     conflict = $bindable("overwrite"),
     throttle = $bindable(0),
     verify = $bindable(false),
+    verifyMode = $bindable("structural"),
     mode = "copy",
     destPath = "",
     sourcePath = "",
@@ -20,6 +21,7 @@
     conflict: Conflict;
     throttle: number;
     verify: boolean;
+    verifyMode: VerifyMode;
     mode: string;
     destPath: string;
     sourcePath: string;
@@ -37,10 +39,7 @@
       ? workers
       : !hasPaths
         ? 4
-        : sourceInfo?.removable ||
-            destInfo?.removable ||
-            /^[D-Z]:/i.test(sourcePath) ||
-            /^[D-Z]:/i.test(destPath)
+        : sourceInfo?.removable || destInfo?.removable
           ? 2
           : sourcePath.startsWith("\\\\") || destPath.startsWith("\\\\")
             ? 3
@@ -137,9 +136,21 @@
         >
         <button
           class="seg-btn"
-          class:on-green={verify}
-          title="After a copy/sync, re-compare source and destination to confirm every file arrived (size + timestamp check)"
-          onclick={() => (verify = true)}>On</button
+          class:on-green={verify && verifyMode === "structural"}
+          title="After a copy/sync, re-compare source and destination (existence + size + timestamp). Fast."
+          onclick={() => {
+            verify = true;
+            verifyMode = "structural";
+          }}>Quick</button
+        >
+        <button
+          class="seg-btn"
+          class:on-green={verify && verifyMode === "hash"}
+          title="After a copy/sync, compare SHA-256 hashes of every file. Slower, byte-accurate."
+          onclick={() => {
+            verify = true;
+            verifyMode = "hash";
+          }}>Hash</button
         >
       </div>
     </div>
@@ -150,12 +161,7 @@
         <span class="opt-label">Workers</span>
         <div class="seg" role="group" aria-label="Parallel workers" class:seg--disabled={false}>
           {#each WORKER_OPTIONS as opt}
-            {@const isUsb =
-              hasPaths &&
-              (sourceInfo?.removable ||
-                destInfo?.removable ||
-                /^[D-Z]:/i.test(sourcePath) ||
-                /^[D-Z]:/i.test(destPath))}
+            {@const isUsb = hasPaths && (sourceInfo?.removable || destInfo?.removable)}
             {@const isSyncTwoPhase = mode === "sync"}
             <button
               class="seg-btn"

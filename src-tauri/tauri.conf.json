@@ -15,8 +15,8 @@
         "title": "Warp",
         "width": 600,
         "height": 820,
-        "minWidth": 520,
-        "minHeight": 600,
+        "minWidth": 360,
+        "minHeight": 180,
         "maxWidth": 1050,
         "maxHeight": 1450,
         "center": true,
@@ -52,7 +52,8 @@
         "type": "embedBootstrapper"
       },
       "nsis": {
-        "installMode": "currentUser"
+        "installMode": "currentUser",
+        "installerHooks": "windows/hooks.nsh"
       }
     }
   },

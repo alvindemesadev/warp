@@ -4,17 +4,17 @@
 > **Effort:** 2–3 days  
 > **Depends:** Phase 2 (architecture), Phase 6 (CI)
 
-`README.md:403` + `docs/WHITEPAPER.md:384` are already strong. 10/10 means they stay true without manual effort.
+`README.md` + `docs/WHITEPAPER.md` are already strong. 10/10 means they stay true without manual effort.
 
 ---
 
 ## 1. Gaps
 
-- Whitepaper pinned to 1.2.2 (`WHITEPAPER.md:3`) while app is 1.2.4 (`tauri.conf.json:4`).
+- Whitepaper is at 2.0.0 (`WHITEPAPER.md:3`), matching `tauri.conf.json:4`.
 - No `CONTRIBUTING.md` / `CODE_OF_CONDUCT.md` / `SECURITY.md`.
 - No ADRs for `robocopy` vs custom copy, Tauri vs Electron, parallel gates.
 - No `docs` lint (broken `file_path:line` anchors, stale version refs).
-- `warp-site/` (`package.json:10` warp-site 1.2.4) version sync is manual via `release.js`.
+- `warp-site/` (`warp-site/package.json`) is version-synced by `scripts/release.js`.
 
 ---
 
@@ -22,8 +22,8 @@
 
 ### 7.1 Whitepaper 2.0 (1 day)
 
-- [ ] **Bump to 1.2.4 and sync with code**
-  - `WHITEPAPER.md:3` version + `tauri.conf.json:4` + `Cargo.toml:3` + `package.json:3` via `check-versions.js:22` (already covers). Add `WHITEPAPER.md` to that checker.
+- [x] **Keep at 2.0.0 and sync with code**
+  - `WHITEPAPER.md:3` version + `tauri.conf.json:4` + `Cargo.toml:3` + `package.json:3` are checked by `check-versions.js:22`.
   - Update §4 diagram to show `stores/` + `services/` + `TransferBackend` trait (Phase 2).
   - Add § for `JobObject` (Phase 4), perf budgets (Phase 5), CI gates (Phase 6).
 
@@ -36,13 +36,13 @@
   - Prerequisites table (`README.md:138` Node 18+, Rust MSVC, VS 2022 Build Tools), `npm install` → `npm run dev` + `npm run tauri dev` (`README.md:168`), how to run tests (`npm test` + `cargo test --lib`), how to cut a release (`npm run release -- 1.x.y` dry-run).
 
 - [ ] **`SECURITY.md` (new)**
-  - How to report vuln, what is/isn't in scope (unsigned installer by design), updater sig verification (`lib.rs:2112`).
+  - How to report vuln, what is/isn't in scope (unsigned installer by design), updater sig verification (`lib.rs:452`).
 
 - [ ] **`.github/ISSUE_TEMPLATE/` + `PULL_REQUEST_TEMPLATE.md`**
   - Bug: version, Windows build, `warp.log` tail. Feature: use case, non-goal check. PR: checklist from `ci.yml` (Phase 6).
 
 - [ ] **ADRs `docs/adr/`**
-  - `001-robocopy-not-custom-copy.md`, `002-tauri-not-electron.md`, `003-parallel-gates.md` (`lib.rs:852`), `004-locale-robust-parser.md` (`lib.rs:547`), `005-minisign-not-codesign.md`. One page each, link from `WHITEPAPER.md`.
+  - `001-robocopy-not-custom-copy.md`, `002-tauri-not-electron.md`, `003-parallel-gates.md` (`coordinator.rs:26`), `004-locale-robust-parser.md` (`parser.rs:18`), `005-minisign-not-codesign.md`. One page each, link from `WHITEPAPER.md`.
 
 ### 7.3 Docs Automation (half day)
 
@@ -70,7 +70,7 @@
 
 - [ ] `node scripts/check-versions.js` covers `WHITEPAPER.md` + `warp-site/package.json`
 - [ ] `CONTRIBUTING.md` lets a fresh Windows VM go from `git clone` to `npm run tauri dev` in ≤15 min (time it)
-- [ ] ADRs merged, linked from `WHITEPAPER.md:382` References
+- [ ] ADRs merged, linked from `WHITEPAPER.md` References
 - [ ] Link + anchor checker green in CI
 - [ ] `WHITEPAPER.md` version = `tauri.conf.json:4`
 

@@ -9,7 +9,7 @@ Paid EV cert ($300+/yr) removes SmartScreen but is not free. Updater needs signa
 
 ## Decision
 
-Stay **unsigned** (SmartScreen `More info → Run anyway` `README.md:282`), sign updater artifacts with free `minisign` (`~/.tauri/warp.key`, `tauri.conf.json:61` `pubkey`). CI asserts `.sig` present and `updater_signing` test passes (`release.yml:81`, `lib.rs:2112`).
+Stay **unsigned** (SmartScreen `More info → Run anyway` `README.md:282`), sign updater artifacts with free `minisign` (`~/.tauri/warp.key`, `tauri.conf.json:61` `pubkey`). CI asserts `.sig` present and `updater_signing` test passes (`release.yml:81`, `lib.rs:452`).
 
 ## Consequences
 
@@ -20,4 +20,4 @@ Stay **unsigned** (SmartScreen `More info → Run anyway` `README.md:282`), sign
 ## References
 
 - `scripts/updater-manifest.js:1`
-- `src-tauri/src/lib.rs:2112` `updater_signing`
+- `src-tauri/src/lib.rs:452` `updater_signing`

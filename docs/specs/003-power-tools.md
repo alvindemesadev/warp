@@ -1,6 +1,6 @@
 # Spec — Power Tools (Filter + Compare)
 
-> **Status:** Draft — Windows-only, no bloat
+> **Status:** Implemented in v2.0 — Windows-only, no bloat (`compare_transfer`, engine_seq::compare, CompareModal)
 
 ## What
 
@@ -24,7 +24,7 @@
 
 ### Compare
 
-- Button `Compare` next to `Copy Files` → calls `scan(source, effectiveDest, mode)` (`/L /E /BYTES`) already exists (`lib.rs:663` `verify_transfer` uses same), but we expose a new `compare` Tauri command that returns `(filesToCopy, bytesToCopy, skipped, extra)` by parsing `FileHeader`/`Extra`/`Same`
+- Button `Compare` next to `Copy Files` → calls `scan(source, effectiveDest, mode)` (`/L /E /BYTES`) already exists (`verify.rs:12` `verify_transfer` uses the same output format), but we expose a new `compare` Tauri command that returns `(filesToCopy, bytesToCopy, skipped, extra)` by parsing `FileHeader`/`Extra`/`Same`
 - Frontend `CompareModal` shows `fmtFiles` + `fmtBytes` + `skipped` + `extra` (for Sync) + `verify` note
 - No copy, no side effects, re-uses existing scan logic + 100 ms debounce
 

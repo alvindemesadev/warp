@@ -15,8 +15,8 @@ Warp wraps Windows' built-in `robocopy` in a clean, modern interface — giving 
 [![Version](https://img.shields.io/badge/Version-2.0.0-339dff.svg)](https://github.com/alvindemesadev/warp/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-30d158.svg)](#license)
 [![CI](https://github.com/alvindemesadev/warp/actions/workflows/ci.yml/badge.svg)](https://github.com/alvindemesadev/warp/actions/workflows/ci.yml)
-[![Coverage](https://img.shields.io/badge/Coverage-86%25-30d158.svg)](#testing)
-[![Rust Tests](https://img.shields.io/badge/Rust%20Tests-48%20passed-30d158.svg)](#testing)
+[![Coverage](https://img.shields.io/badge/Coverage-91%25-30d158.svg)](#testing)
+[![Rust Tests](https://img.shields.io/badge/Rust%20Tests-55%20passed-30d158.svg)](#testing)
 
 <p><strong><a href="https://getwarp-app.pages.dev">➡️ Get Warp — getwarp-app.pages.dev</a></strong></p>
 
@@ -26,42 +26,46 @@ Warp wraps Windows' built-in `robocopy` in a clean, modern interface — giving 
 
 ## Features
 
-| Feature                          | Details                                                                                                                                                                                                         |
-| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **3 transfer modes**             | Copy, Move, Sync                                                                                                                                                                                                |
-| **Appearance modal**             | Dark & Light themes (WCAG AAA compliant), customizable UI scale (Normal 1.0x, Medium 1.10x, Large 1.15x)                                                                                                       |
-| **Parallel workers**             | 2–8 balanced lanes (Auto: local `available_parallelism/2` clamp 2–6, network 3, USB 2; Sync two-phase 8 delete → 8 copy, never 4+4; throttled stays single) — cost = bytes + files×64K, flat monster file-chunk |
-| **Pause / Resume**               | Dispatch gate: pause finishes active folders, no new dispatch; resume continues                                                                                                                                 |
-| **Auto-retry**                   | Parallel-only: failed shards re-run sequentially up to twice (revert_bytes); sequential relies on `/R:3 /W:5`                                                                                                   |
-| **Drag & drop**                  | Drop folders directly onto the window (target-aware, scale = devicePixelRatio)                                                                                                                                  |
-| **Browse button**                | Native folder picker dialog                                                                                                                                                                                     |
-| **Real overall progress**        | Accurate 0–100% based on total bytes, not per-file                                                                                                                                                              |
-| **Live speed**                   | EWMA 0.7×old + 0.3×new over 400 ms window, emit throttled 150 ms / % change                                                                                                                                     |
-| **Cancel anytime**               | `JobObject KILL_ON_JOB_CLOSE` + `kill_all` — no orphan robocopy                                                                                                                                                 |
-| **Folder mode**                  | "Inside folder" or "Merge contents" (`resolve_effective_dest` avoids `Photos/Photos`)                                                                                                                           |
-| **Conflict resolution**          | Overwrite or Skip (`/XO /XN`, disabled for Move)                                                                                                                                                                |
-| **Swap paths**                   | One click to flip source ↔ destination                                                                                                                                                                          |
-| **Sync warning**                 | Single confirmation modal before any destructive mirror (covers Sync and Sync+Merge)                                                                                                                            |
-| **Cross-drive move warning**     | Warns when moving across different drives                                                                                                                                                                       |
-| **Skip junk filter**             | `*.tmp; *.log; node_modules; .git; __pycache__; .DS_Store; Thumbs.db` → `/XF /XD` (max 20, 100-char, no `..` `\`)                                                                                               |
-| **Slow-drive auto**              | 64 KB health probe <10 MB/s → force 2 workers + `⚠ Slow drive — using 2 lanes`                                                                                                                                  |
-| **OneDrive / network detection** | `isSpecialPath` — OneDrive path — ensure files locally; Network path — speed may be limited; USB hint `GetDriveTypeW`                                                                                           |
-| **File drop detection**          | Rejects files (`isFile`), red error `Drop a folder, not a file`                                                                                                                                                 |
-| **Long path support**            | `\\?\` + `\\?\UNC` (>240 char) + `/256`                                                                                                                                                                         |
-| **Empty folder support**         | `totalBytes==0` → indeterminate shimmer 60%, no ETA                                                                                                                                                             |
-| **Error surfacing**              | Per-file `warp-error` + `errorLogs` Copy button + `%TEMP%\warp.log` JSON hashed paths 5 MB rotate                                                                                                               |
-| **Recent transfers**             | Quick access to last 5 jobs (`warp-recent` + `warp-notify-pref`, persisted)                                                                                                                                     |
-| **Live file list**               | `basename` only, 200 cap, 5 visible, newest-first                                                                                                                                                               |
-| **Workers badge**                | `⚡ X copying in parallel` + `X/Y folders` / `⏸ Paused` pool chips; `⚡ X workers` + `↻ recovered` in result                                                                                                    |
-| **ETA**                          | Remaining bytes / current bps (`bytesPerSec`)                                                                                                                                                                   |
-| **Verify mode**                  | Structural re-compare `/L` (existence + size + timestamp), not hash; Single extra-file delete counted as progress                                                                                               |
-| **Bandwidth throttle**           | Unlimited or Custom 1–500 MB/s (`normalizeThrottleInput`); `≥25 MB/s → /MT:4` half-IPG (NVMe), `<25 → 1` precise                                                                                                |
-| **System notifications**         | `plugin-notification` `notifyDone` with mode verb + bytes/duration                                                                                                                                              |
-| **In-app updates**               | "Check for updates" — signature-verified installs straight from GitHub Releases, no re-downloading                                                                                                              |
-| **Keyboard shortcuts**           | Enter, Esc, Ctrl+O, Ctrl+Shift+O                                                                                                                                                                                |
-| **Sub-second duration**          | Shows `0.3s` instead of `0s`                                                                                                                                                                                    |
-| **Version display**              | App version shown in the UI                                                                                                                                                                                     |
-| **Resizable window**             | Drag to resize up to 800×1100                                                                                                                                                                                   |
+| Feature                          | Details                                                                                                                                                                                                      |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **3 transfer modes**             | Copy, Move, Sync                                                                                                                                                                                             |
+| **Appearance modal**             | Dark & Light themes (WCAG AAA compliant), customizable UI scale (Normal 1.0x, Medium 1.10x, Large 1.15x)                                                                                                     |
+| **Parallel workers**             | 2–8 balanced lanes (Auto: local `available_parallelism/2` clamp 2–6, network 3, USB 2; Sync uses two-phase parallel delete→copy; throttled stays single) — cost = bytes + files×64K, flat monster file-chunk |
+| **Pause / Resume**               | Dispatch gate: pause finishes active folders, no new dispatch; resume continues                                                                                                                              |
+| **Auto-retry**                   | Parallel-only: failed shards re-run sequentially up to twice (revert_bytes); the sequential engine uses `/R:0 /W:0` and the native engine does not self-retry                                                |
+| **Drag & drop**                  | Drop folders directly onto the window (target-aware, scale = devicePixelRatio)                                                                                                                               |
+| **Browse button**                | Native folder picker dialog                                                                                                                                                                                  |
+| **Real overall progress**        | Accurate 0–100% based on total bytes, not per-file                                                                                                                                                           |
+| **Live speed**                   | EWMA 0.7×old + 0.3×new over 400 ms window, emit throttled 150 ms / % change                                                                                                                                  |
+| **Cancel anytime**               | `JobObject KILL_ON_JOB_CLOSE` + `kill_all` — no orphan robocopy                                                                                                                                              |
+| **Folder mode**                  | "Inside folder" or "Merge contents" (`resolve_effective_dest` avoids `Photos/Photos`)                                                                                                                        |
+| **Conflict resolution**          | Overwrite or Skip (`/XO /XN`, disabled for Move)                                                                                                                                                             |
+| **Swap paths**                   | One click to flip source ↔ destination                                                                                                                                                                       |
+| **Sync warning**                 | Single confirmation modal before any destructive mirror (covers Sync and Sync+Merge)                                                                                                                         |
+| **Cross-drive move warning**     | Warns when moving across different drives                                                                                                                                                                    |
+| **Skip junk filter**             | `*.tmp; *.log; node_modules; .git; __pycache__; .DS_Store; Thumbs.db` → `/XF /XD` (max 20, 100-char, no `..` `\`)                                                                                            |
+| **Slow-drive auto**              | 64 KB health probe <10 MB/s → force 2 workers + `⚠ Slow drive — using 2 lanes`                                                                                                                               |
+| **OneDrive / network detection** | `isSpecialPath` — OneDrive path — ensure files locally; Network path — speed may be limited; USB hint `GetDriveTypeW`                                                                                        |
+| **File drop detection**          | Rejects files (`isFile`), red error `Drop a folder, not a file`                                                                                                                                              |
+| **Long path support**            | `\\?\` + `\\?\UNC` (>240 char) + `/256`                                                                                                                                                                      |
+| **Empty folder support**         | `totalBytes==0` → indeterminate shimmer 60%, no ETA                                                                                                                                                          |
+| **Error surfacing**              | Per-file `warp-error` + `errorLogs` Copy button + `%TEMP%\warp.log` JSON hashed paths 5 MB rotate                                                                                                            |
+| **Recent transfers**             | Quick access to last 5 jobs (`warp-recent` + `warp-notify-pref`, persisted)                                                                                                                                  |
+| **Multi-job queue**              | Add several transfers, persist them, then run sequentially with a combined summary and `Job N of M` progress                                                                                                 |
+| **Undo last transfer**           | Reverse a Move, or restore files deleted by Sync from a 7-day backup log in `%TEMP%\.warp-trash`                                                                                                             |
+| **Compare before copy**          | Read-only dry run showing files, bytes, skips and Sync deletes without touching the filesystem                                                                                                               |
+| **Portable mode**                | Run `Warp.exe --portable` — no installer, no self-update, app files in `%TEMP%`                                                                                                                              |
+| **Live file list**               | `basename` only, 200 cap, 5 visible, newest-first                                                                                                                                                            |
+| **Workers badge**                | `⚡ X copying in parallel` + `X/Y folders` / `⏸ Paused` pool chips; `⚡ X workers` + `↻ recovered` in result                                                                                                 |
+| **ETA**                          | Remaining bytes / current bps (`bytesPerSec`)                                                                                                                                                                |
+| **Verify mode**                  | Off / Quick structural re-compare `/L` (size + timestamp) / Hash SHA-256 (opt-in); single extra-file delete counted as progress                                                                              |
+| **Bandwidth throttle**           | Unlimited or Custom 1–500 MB/s (`normalizeThrottleInput`); `≥25 MB/s → /MT:4` half-IPG (NVMe), `<25 → 1` precise                                                                                             |
+| **System notifications**         | `plugin-notification` `notifyDone` with mode verb + bytes/duration                                                                                                                                           |
+| **In-app updates**               | "Check for updates" — signature-verified installs straight from GitHub Releases, no re-downloading                                                                                                           |
+| **Keyboard shortcuts**           | Enter, Esc, Ctrl+O, Ctrl+Shift+O                                                                                                                                                                             |
+| **Sub-second duration**          | Shows `0.3s` instead of `0s`                                                                                                                                                                                 |
+| **Version display**              | App version shown in the UI                                                                                                                                                                                  |
+| **Resizable window**             | Drag to resize (min 360×180, max 1050×1450)                                                                                                                                                                  |
 
 ---
 
@@ -71,10 +75,10 @@ Warp wraps Windows' built-in `robocopy` in a clean, modern interface — giving 
 
 Current release installers (generated locally by `npm run build:win`, not committed to git). Sizes below are read from the real files by `node scripts/readme-download.js` — re-run it after each build to keep them accurate:
 
-| File | Size | Description |
-|---|---|---|
+| File                            | Size   | Description                     |
+| ------------------------------- | ------ | ------------------------------- |
 | `docs/Warp_2.0.0_x64-setup.exe` | 4.8 MB | Windows installer (recommended) |
-| `docs/Warp_2.0.0_x64_en-US.msi` | 6.5 MB | MSI installer |
+| `docs/Warp_2.0.0_x64_en-US.msi` | 6.5 MB | MSI installer                   |
 
 **Requirements:** Windows 10 or 11 (64-bit). That's it — no additional installs needed. Robocopy is built into Windows.
 
@@ -188,10 +192,16 @@ Robocopy ships with every Windows installation since Vista. It supports multi-th
 ```
 warp/
 ├── src/                        # SvelteKit frontend
-│   ├── routes/+page.svelte     # Main UI (all in one component)
+│   ├── routes/+page.svelte     # App shell / route
+│   ├── lib/                    # Stores, services, components
 │   └── app.css                 # Global styles + CSS variables
 ├── src-tauri/                  # Rust backend
-│   ├── src/lib.rs              # Tauri commands, robocopy wrapper, parser, tests
+│   ├── src/lib.rs              # Tauri commands, orchestration, parallel coordinator, tests
+│   ├── src/engine_seq.rs       # Sequential robocopy pipeline + /L scan
+│   ├── src/engine_native.rs    # Native Win32 copy + ReFS block-clone engine
+│   ├── src/pool.rs             # Worker pool, progress Tracker, shard args
+│   ├── src/shards.rs           # Cost-balanced disjoint partitioner
+│   ├── src/parser.rs           # Locale-independent robocopy output parser
 │   ├── src/main.rs             # Entry point
 │   ├── Cargo.toml              # Rust dependencies
 │   ├── tauri.conf.json         # App config (window, bundle, permissions)
@@ -214,37 +224,55 @@ warp/
 
 ### How parallel transfers work
 
-For eligible jobs (Copy/Move/Sync, no throttle, `≥400 files && ≥256 MiB && ≥2 top-dirs` or an explicit worker choice), Warp partitions into **disjoint shards** and runs one robocopy per shard:
+Local multi-worker **Copy/Move** jobs (unlimited speed, no skip-junk filter) use the native Win32 engine instead of robocopy — see `engine_native.rs`. The robocopy shard coordinator below handles the remaining parallel-eligible jobs (skip-junk filter set, or a network source/destination). For those jobs (no throttle, `≥400 files` **or** `≥64 MiB`, and `≥2 top-dirs`, or an explicit worker choice), Warp partitions into **disjoint shards** and runs one worker per shard:
 
 1. **Partition** — cost-balanced (`cost = bytes + files×64K`): each top dir sorted by cost, largest-first; loose root files → `/LEV:1` shard; dominant child (`>40%`, `>512 MB`, `≥2 subdirs`) recursively split; single outer `Demo/source` with many subdirs expanded into per-child shards; flat monster (`max_cost >1.5×avg`, no subdirs) → file-chunk `k=ceil(max/avg)` `2..6` bins via `robocopy src dst file1 file2 … /MT:8` (fallback to direct copy if arg >7000). Disjoint: no two workers touch same file/dest.
 2. **Worker pool** — Auto: local `available_parallelism/2` clamp `2..6` (e.g. 8-core→4), network `3`, USB `2`; explicit `2..8` honored. Per-worker `/MT:8` (`4` on USB/≥25 MB/s throttle) keeps total ≈ `/MT:32`. Single tiny-file `avg<32 KB` stays `1` (sequential `/MT:32` faster).
 3. **Aggregate progress** — shared `Tracker` merges byte deltas (same EWMA `0.7*old+0.3*new` 400 ms, 150 ms emit throttle as sequential). Parallel never defers large files (concurrent `Percent` would misattribute).
-4. **Sync two-phase** — `Sync` delete `*EXTRA` with `8` workers → `100%` → then `8` copy workers, never `4+4` concurrent. Progress `Deleting {name}` counted.
-5. **Retry** — parallel-only: failed shards `exit≥8` or `failed>0` re-run sequentially `2×` (`revert_bytes`); sequential relies on `/R:3 /W:5`.
+4. **Sync** — uses two-phase parallel: destination-only (`*EXTRA`) files are deleted with the worker pool first, then the source is copied with `/E`. Jobs with a single top-level folder fall back to sequential `/MIR`.
+5. **Retry** — parallel-only: failed shards `exit≥8` or `failed>0` re-run sequentially `2×` (`revert_bytes`); the sequential engine uses `/R:0 /W:0`.
 6. **Pause** — dispatch gate (`TransferControl.paused`): active shards finish, no new dispatch; Resume clears if not cancelled.
 
 ### How verify works
 
-After a successful copy or sync, an optional second `robocopy /L` pass re-compares
-source and destination. Any file robocopy would still copy = a mismatch (missing or
-different size/timestamp). Zero mismatches = all files arrived intact. This is a
-structural check (existence + size + timestamp), not a byte-for-byte hash.
+After a successful copy or sync, an optional verification pass runs. **Quick** mode
+re-compares source and destination with `robocopy /L`: any file robocopy would still
+copy is a mismatch (missing or different size/timestamp). **Hash** mode streams
+SHA-256 over both trees and compares digests byte-for-byte; it is opt-in because it is
+slower. Zero mismatches means all files arrived intact.
 
 ### How cancel works
 
-The robocopy child process handle is stored in `Mutex<Option<Child>>` in Tauri's app state. Calling `cancel_warp` kills the process via `child.kill()` and waits for it to exit cleanly.
+All robocopy child handles are registered in `TransferControl` (a poison-safe mutex
+map) on Tauri's app state. `cancel_warp` kills and waits for every registered child.
+On Windows, children are also assigned to a JobObject with `KILL_ON_JOB_CLOSE`, so a
+forced exit of Warp cannot leave an orphaned `robocopy`.
+
+---
+
+## Testing
+
+```bash
+npm test                 # 69 Vitest tests
+npm run test:coverage    # ~90% lines (floor: 70/60/70/70)
+npx playwright test      # 11 UI scenarios (Tauri IPC mocked) + a11y
+cargo test --lib --manifest-path src-tauri/Cargo.toml   # 56 passed, 2 ignored perf smokes
+npm run ci               # the full gate
+```
+
+The Playwright scenarios drive the real Svelte UI with a mocked Tauri IPC shim; real filesystem behaviour is covered by the Rust `real_robocopy` suite on Windows.
 
 ---
 
 ## Known Limitations
 
-- **Windows only** — uses `robocopy` which is Windows-specific. macOS/Linux would need `rsync`.
+- **Windows only** — `robocopy` and the native copy engine use Win32 APIs. macOS/Linux would need a different engine.
 - **No admin elevation** — copying to protected directories (Program Files, System32) will fail with access denied.
 - **OneDrive virtual files** — files not yet downloaded locally will transfer as 0-byte placeholders.
-- **Verify is structural, not hash-based** — the verify pass confirms every file exists in the destination with a matching size and timestamp (a robocopy `/L` re-compare). It does not compute byte-for-byte checksums.
+- **Default verify is structural** — Quick mode confirms size and timestamp via `robocopy /L`; choose Hash mode for byte-for-byte SHA-256 comparison (slower).
 - **Throttle is approximate** — `<25 MB/s` single-thread precise `/IPG`; `≥25 MB/s` uses `/MT:4` half-IPG (NVMe-friendly), still approximate.
 - **Parallel pause granularity** — dispatch gate: finishes current shards, does not freeze mid-file (both engines).
-- **Parallel is off for throttled jobs** — `/IPG` per-process; Sync now parallel two-phase (never off).
+- **Parallel is off for throttled jobs** — `/IPG` is per-process, so throttled transfers always use one engine process. Sync uses two-phase parallel where shard count allows.
 - **Non-English Windows** — robocopy's status words are localized, but Warp parses robocopy's tab-delimited column layout (identical in every locale) plus the locale-independent `N (0x…)` error codes, so progress, totals, and file names stay accurate anywhere. The Same/ERROR _classification_ is best-effort word matching on non-English systems, and the verify pass falls back to robocopy's exit code so it can never silently pass when files differ.
 - **Log file location** — Warp appends transfer events to `%TEMP%\warp.log` (e.g. `C:\Users\you\AppData\Local\Temp\warp.log`) for diagnosing failed scans or blocked transfers.
 

@@ -1,17 +1,16 @@
-/// <reference types="svelte" />
+﻿/// <reference types="svelte" />
 // Transfer store — single job state + progress. Svelte 5 runes ($state/$derived) via class.
 // Extracted from +page.svelte:32-... for Phase 2.
 
-import { basename, fmtBytes, fmtDuration } from "$lib/format";
-import {
-  loadRecent as loadRecentEntries,
-  saveRecentEntries as persistRecent,
-  getNotifyPref,
-} from "$lib/storage";
+import { basename } from "$lib/format";
+import { loadRecent as loadRecentEntries, saveRecentEntries as persistRecent } from "$lib/storage";
+import { emptyErrorSummary } from "$lib/transfer";
+import { notifyTransferDone } from "$lib/services/notify";
 import type {
   Mode,
   Conflict,
   FolderMode,
+  VerifyMode,
   PathInfo,
   WarpProgress,
   WarpSummary,
@@ -28,13 +27,8 @@ import {
   warpFileOp,
   cancelWarp as cancelWarpInvoke,
   pauseWarp,
+  checkHealth,
 } from "$lib/services/warp";
-import {
-  sendNotification,
-  isPermissionGranted,
-  requestPermission,
-} from "@tauri-apps/plugin-notification";
-
 export class TransferStore {
   sourcePath = $state("");
   destPath = $state("");
@@ -45,6 +39,7 @@ export class TransferStore {
   folderMode = $state<FolderMode>("into");
   throttle = $state(0);
   verify = $state(false);
+  verifyMode = $state<VerifyMode>("structural");
   workers = $state(0);
   filter = $state("");
   customSpeed = $state(false);
@@ -55,6 +50,8 @@ export class TransferStore {
   speed = $state("");
   filesDone = $state(0);
   filesTotal = $state(0);
+  bytesDone = $state(0);
+  totalBytes = $state(0);
   etaSeconds = $state(0);
   transferredFiles = $state<string[]>([]);
   liveWorkers = $state(0);
@@ -73,6 +70,8 @@ export class TransferStore {
   recentTransfers = $state<RecentEntry[]>([]);
 
   _runId = 0;
+  _srcScanId = 0;
+  _dstScanId = 0;
 
   overlappingPath = $derived.by(() =>
     getOverlappingPath(this.sourcePath, this.destPath, this.folderMode),
@@ -112,6 +111,7 @@ export class TransferStore {
     this.speed = "";
     this.currentFile = "";
     this.filesDone = this.filesTotal = 0;
+    this.bytesDone = this.totalBytes = 0;
     this.etaSeconds = 0;
     this.transferredFiles = [];
     this.isProcessing = false;
@@ -129,43 +129,66 @@ export class TransferStore {
   }
 
   async setSource(p: string) {
+    const scanId = ++this._srcScanId;
     this.sourcePath = p;
     this.sourceInfo = null;
-    if (!p) return;
+    if (!p) {
+      this.isScanning = false;
+      return;
+    }
     this.isScanning = true;
     try {
       const info = await getPathInfo(p);
+      if (scanId !== this._srcScanId) return;
       this.sourceInfo = info;
-      if (this.workers !== 0 && (info.removable || /^[D-Z]:/i.test(p) || p.startsWith("\\\\"))) {
+      if (this.workers !== 0 && (info.removable || p.startsWith("\\\\"))) {
         this.workers = 0;
       }
     } catch {
+      if (scanId !== this._srcScanId) return;
       this.sourceInfo = null;
-      if (this.workers !== 0 && (/^[D-Z]:/i.test(p) || p.startsWith("\\\\"))) {
+      if (this.workers !== 0 && p.startsWith("\\\\")) {
         this.workers = 0;
       }
     }
-    this.isScanning = false;
+    if (scanId === this._srcScanId) this.isScanning = false;
   }
 
   async setDest(p: string) {
+    const scanId = ++this._dstScanId;
     this.destPath = p;
     this.destInfo = null;
-    if (!p) return;
+    if (!p) {
+      this.isScanningDest = false;
+      this.slowDrive = false;
+      return;
+    }
     this.isScanningDest = true;
     try {
       const info = await getPathInfo(p);
+      if (scanId !== this._dstScanId) return;
       this.destInfo = info;
-      if (this.workers !== 0 && (info.removable || /^[D-Z]:/i.test(p) || p.startsWith("\\\\"))) {
+      if (this.workers !== 0 && (info.removable || p.startsWith("\\\\"))) {
         this.workers = 0;
       }
     } catch {
+      if (scanId !== this._dstScanId) return;
       this.destInfo = null;
-      if (this.workers !== 0 && (/^[D-Z]:/i.test(p) || p.startsWith("\\\\"))) {
+      if (this.workers !== 0 && p.startsWith("\\\\")) {
         this.workers = 0;
       }
     }
-    this.isScanningDest = false;
+    // Preview the same health probe the transfer engine uses, so a slow
+    // destination is visible before the job starts as well as during it.
+    try {
+      const mbps = await checkHealth(p);
+      if (scanId !== this._dstScanId) return;
+      this.slowDrive = mbps !== null && mbps < 10;
+    } catch {
+      if (scanId !== this._dstScanId) return;
+      this.slowDrive = false;
+    }
+    if (scanId === this._dstScanId) this.isScanningDest = false;
   }
 
   swapPaths() {
@@ -203,15 +226,15 @@ export class TransferStore {
     if (payload.speed) this.speed = payload.speed;
     this.filesDone = payload.filesDone;
     this.filesTotal = payload.filesTotal;
+    this.bytesDone = payload.bytesDone;
+    this.totalBytes = payload.totalBytes;
     this.isIndeterminate = payload.indeterminate;
     this.liveWorkers = payload.activeWorkers ?? 0;
     this.shardsDone = payload.shardsDone ?? 0;
     this.shardsTotal = payload.shardsTotal ?? 0;
-    if (payload.currentFile) {
-      this.transferredFiles = [basename(payload.currentFile), ...this.transferredFiles].slice(
-        0,
-        200,
-      );
+    const currentName = payload.currentFile ? basename(payload.currentFile) : "";
+    if (currentName && this.transferredFiles[0] !== currentName) {
+      this.transferredFiles = [currentName, ...this.transferredFiles].slice(0, 20);
     }
     if (!payload.indeterminate && payload.bytesPerSec > 0 && payload.totalBytes > 0) {
       const remaining = Math.max(0, payload.totalBytes - payload.bytesDone);
@@ -222,7 +245,11 @@ export class TransferStore {
   }
 
   handleWarpError(payload: string) {
-    this.errorLogs = [...this.errorLogs, payload];
+    if (this.errorLogs.length < 500) {
+      this.errorLogs.push(payload);
+    } else if (this.errorLogs.length === 500) {
+      this.errorLogs.push("…additional errors truncated (see %TEMP%\\warp.log)");
+    }
   }
 
   handleWarpVerifying() {
@@ -251,21 +278,7 @@ export class TransferStore {
   }
 
   async notifyDone(s: WarpSummary) {
-    if (getNotifyPref() === "never") return;
-    try {
-      let granted = await isPermissionGranted();
-      if (!granted) {
-        if (getNotifyPref() === "never") return;
-        granted = (await requestPermission()) === "granted";
-      }
-      if (granted) {
-        const verb = this.mode === "move" ? "Moved" : this.mode === "sync" ? "Synced" : "Copied";
-        sendNotification({
-          title: "Warp — Transfer Complete",
-          body: `${verb} ${s.transferred.toLocaleString()} files - ${fmtBytes(s.bytesTransferred)} in ${fmtDuration(s.durationMs)}`,
-        });
-      }
-    } catch {}
+    await notifyTransferDone(this.mode, s);
   }
 
   async startWarp(options?: { onSuccess?: (s: WarpSummary) => void }) {
@@ -276,6 +289,8 @@ export class TransferStore {
     this.speed = "";
     this.filesDone = 0;
     this.filesTotal = 0;
+    this.bytesDone = 0;
+    this.totalBytes = 0;
     this.etaSeconds = 0;
     this.transferredFiles = [];
     this.isVerifying = false;
@@ -296,6 +311,7 @@ export class TransferStore {
         folderMode: this.folderMode,
         throttle: this.throttle,
         verify: this.verify,
+        verifyMode: this.verifyMode,
         workers: this.workers,
         filter: this.filter || undefined,
       });
@@ -322,19 +338,7 @@ export class TransferStore {
       }
     } catch (err) {
       if (id !== this._runId) return;
-      this.lastSummary = {
-        totalFiles: 0,
-        transferred: 0,
-        skipped: 0,
-        failed: 0,
-        durationMs: 0,
-        bytesTransferred: 0,
-        cancelled: false,
-        errorCode: -1,
-        errorMessage: `Could not start the transfer: ${String(err)}`,
-        verified: false,
-        verifyMismatches: 0,
-      };
+      this.lastSummary = emptyErrorSummary(`Could not start the transfer: ${String(err)}`);
       this.isIndeterminate = false;
     } finally {
       if (id === this._runId) {
@@ -349,7 +353,9 @@ export class TransferStore {
     this.paused = false;
     try {
       await cancelWarpInvoke();
-    } catch {}
+    } catch (err) {
+      console.warn("cancelWarp failed:", err);
+    }
   }
 
   async togglePause() {
@@ -357,7 +363,9 @@ export class TransferStore {
     try {
       await pauseWarp(next);
       this.paused = next;
-    } catch {}
+    } catch (err) {
+      console.warn("pauseWarp failed:", err);
+    }
   }
 
   currentJobConfig(): {
@@ -368,6 +376,7 @@ export class TransferStore {
     folderMode: FolderMode;
     throttle: number;
     verify: boolean;
+    verifyMode: VerifyMode;
     workers?: number | undefined;
     filter?: string | undefined;
   } {
@@ -379,6 +388,7 @@ export class TransferStore {
       folderMode: this.folderMode,
       throttle: this.throttle,
       verify: this.verify,
+      verifyMode: this.verifyMode,
       workers: this.workers,
       filter: this.filter || undefined,
     };

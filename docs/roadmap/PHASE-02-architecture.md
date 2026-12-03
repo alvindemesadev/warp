@@ -18,7 +18,7 @@ src/
     format.ts             ← pure display (keep, add tests)
     storage.ts            ← localStorage (keep, add zod)
     transfer.ts           ← throttle/worker helpers (keep)
-    tauri.ts              ← thin invoke wrappers → import from types.ts only
+    services/warp.ts      ← thin invoke wrappers → import from types.ts only
     stores/
       transfer.svelte.ts  ← NEW: Svelte 5 runes store (source/dest/mode/progress)
       queue.svelte.ts     ← NEW: queue logic from +page.svelte:278
@@ -66,13 +66,13 @@ Rust stays `lib.rs` / `pool.rs` / `shards.rs` but with traits (see 2.3).
 ### 2.2 Deduplication (1–2 days)
 
 - [ ] **Single source for formatting**
-  - Today: `fmtBytes` in `format.ts:10`, `fmt_bytes_pretty` in `lib.rs:459`, `fmt_speed` in `lib.rs:452` + `pool.rs:85`. Create `src/lib/format.ts` as canonical for frontend; Rust keeps its own but add `// parity with format.ts:10 — update both` comment and a cross-language test that asserts same outputs for `0, 1023, 1024, 1_048_576`.
+  - Today: `fmtBytes` in `format.ts:10`, `fmt_bytes_pretty` in `progress.rs:40`, `fmt_speed` in `progress.rs:27` + `pool.rs:31`. Create `src/lib/format.ts` as canonical for frontend; Rust keeps its own but add `// parity with format.ts:10 — update both` comment and a cross-language test that asserts same outputs for `0, 1023, 1024, 1_048_576`.
 
 - [ ] **Single source for progress math**
-  - `overall_pct` (`lib.rs:447` ↔ `pool.rs:85`), `ipg_for_throttle` (`lib.rs:470`), `THROTTLE_OPTIONS` (`transfer.ts:7` ↔ `lib.rs:470`). Keep Rust as source for `overall_pct`/`ipg`, expose as const for TS via `types.ts` comment + test.
+  - `overall_pct` (`progress.rs:19` ↔ `pool.rs:31`), `ipg_for_throttle` (`progress.rs:53`), `THROTTLE_OPTIONS` (`transfer.ts:7` ↔ `progress.rs:53`). Keep Rust as source for `overall_pct`/`ipg`, expose as const for TS via `types.ts` comment + test.
 
 - [ ] **Unify `PathInfo`/`WarpSummary`**
-  - Remove duplicate in `tauri.ts:4`, re-export from `types.ts:9/17`.
+  - Remove duplicate in `src/lib/services/warp.ts:1`, re-export from `types.ts:9/17`.
 
 ### 2.3 Rust Structure (2–3 days)
 
@@ -81,16 +81,16 @@ Rust stays `lib.rs` / `pool.rs` / `shards.rs` but with traits (see 2.3).
   ```rust
   // src-tauri/src/backend.rs (new)
   trait TransferBackend { fn scan(&self) -> (u64,u32); fn copy(&self, shard: &Shard) -> ShardOutcome; }
-  struct RobocopyBackend; // implements trait, wraps lib.rs:637 + pool.rs
+  struct RobocopyBackend; // implements trait, wraps engine_seq.rs:26 + pool.rs
   ```
 
-  Move `robocopy_cmd` (`lib.rs:278`), `parse_line` (`lib.rs:547`), `scan`, `verify_transfer` behind trait. No new backend yet — just seam. Matches `docs/WHITEPAPER.md:4` "rsync stub" intention.
+  Move `robocopy_cmd` (`robocopy.rs:17`), `parse_line` (`parser.rs:18`), `scan`, `verify_transfer` behind trait. No new backend yet — just seam. Matches `docs/WHITEPAPER.md:4` "rsync stub" intention.
 
 - [ ] **Split `lib.rs` (2,100+ lines)**
-  - Extract: `preflight.rs` (`resolve_effective_dest` `lib.rs:738`, `check_overlap` `lib.rs:776`, `check_network_dest`, `check_fat32_source`, `ensure_free_space`), `parser.rs` (`parse_line` + `RoboLine` `lib.rs:528`), `progress.rs` (`overall_pct`, `fmt_speed`), `commands.rs` (`get_path_info`, `warp_file_op`, `cancel_warp`, `pause_warp`). `lib.rs` becomes wiring only.
+  - Extract: `preflight.rs` (`resolve_effective_dest` `preflight.rs:189`, `check_overlap` `preflight.rs:209`, `check_network_dest`, `check_fat32_source`, `ensure_free_space`), `parser.rs` (`parse_line` + `RoboLine` `parser.rs:5`), `progress.rs` (`overall_pct`, `fmt_speed`), `commands.rs` (`get_path_info`, `warp_file_op`, `cancel_warp`, `pause_warp`). `lib.rs` becomes wiring only.
 
 - [ ] **Document `TransferControl` invariants**
-  - Add module doc to `lib.rs:22` explaining `children` registry, `kill_all` (`lib.rs:76`), `lock_children` poison handling (`lib.rs:42`), and window-close handler (`lib.rs:1859`).
+  - Add module doc to `control.rs:23` explaining `children` registry, `kill_all` (`control.rs:39`), `lock_children` poison handling (`control.rs:15`), and window-close handler (`lib.rs:201`).
 
 ### 2.4 State & Persistence Hardening
 
@@ -119,7 +119,7 @@ Rust stays `lib.rs` / `pool.rs` / `shards.rs` but with traits (see 2.3).
 npm run check
 npm test -- --coverage
 cargo test --lib --manifest-path src-tauri/Cargo.toml
-# Manual: open app, run one copy + one queue + one sync — same behavior as 1.2.4
+# Manual: open app, run one copy + one queue + one sync — same behavior as 2.0
 ```
 
 ---

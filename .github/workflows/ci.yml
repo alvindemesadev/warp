@@ -56,7 +56,9 @@ jobs:
         run: npm run test:coverage
 
       - name: Playwright a11y
-        run: npx playwright test e2e/a11y.spec.ts --project=chromium
+        run: |
+          npx playwright install chromium
+          npx playwright test e2e/a11y.spec.ts --project=chromium
 
       - name: Cargo fmt
         run: cargo fmt --check --manifest-path src-tauri/Cargo.toml
@@ -68,7 +70,7 @@ jobs:
         run: cargo test --lib --manifest-path src-tauri/Cargo.toml
 
       - name: npm audit (high)
-        run: npm audit --audit-level=high
+        run: npm audit --omit=dev --audit-level=high
 
       - name: Cargo audit
         run: |

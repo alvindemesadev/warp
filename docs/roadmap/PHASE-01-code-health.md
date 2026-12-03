@@ -13,7 +13,7 @@ Scan found:
 
 - `npm run check` passes but emits **5 unused CSS warnings** `src/routes/+page.svelte:530-534` (`.chip--muted`, `.chip--update`, `.chip--recent`).
 - **No `eslint`/`prettier`/`editorconfig`** — style drifts unchecked.
-- **Duplicate logic:** `overall_pct`/`fmt_speed`/`fmt_bytes_pretty` live in both `src-tauri/src/lib.rs:447/452/459` and `src/lib/format.ts:5` (+ `pool.rs:85`).
+- **Duplicate logic:** `overall_pct`/`fmt_speed`/`fmt_bytes_pretty` live in both `src-tauri/src/progress.rs:19/27/40` and `src/lib/format.ts:5` (+ `pool.rs:85`).
 - **23,170 files** in `src-tauri/target/` scanned by accident (not ignored in some tooling).
 - No `rustfmt`/`clippy` gate in CI.
 
@@ -48,7 +48,7 @@ Scan found:
   - Remove `.chip--muted`, `.chip--update`, `.chip--update:hover`, `.chip--recent`, `.chip--recent:hover` — confirmed unused by `svelte-check`. Keep if re-introduced later via component.
 
 - [ ] **Remove unused imports / vars**
-  - After ESLint land, fix all `no-unused-vars` — expected <10 hits (e.g., `src/lib/tauri.ts:4` re-exports duplicate of `types.ts:3`).
+  - After ESLint land, fix all `no-unused-vars` — expected <10 hits (e.g., `src/lib/services/warp.ts:1` re-exports duplicate of `types.ts:3`).
 
 - [ ] **Ignore build artifacts consistently**
   - Ensure `.gitignore:8` already ignores `src-tauri/target/`; also exclude from Vitest (`vitest.config.ts:8`), ESLint, Prettier, and `svelte-check` globs.
@@ -59,7 +59,7 @@ Scan found:
   - Fix resulting errors (mostly `src/lib/storage.ts:27` `hasValidWorkers` / `loadPresets` null checks).
 
 - [ ] **Unify type sources**
-  - Today: `src/lib/types.ts:1` is canonical but `src/lib/tauri.ts:4` duplicates `PathInfo`/`WarpSummary`. Make `tauri.ts` import from `types.ts` (re-export only). Remove duplicate interfaces.
+  - Today: `src/lib/types.ts:1` is canonical but `src/lib/services/warp.ts:1` duplicates `PathInfo`/`WarpSummary`. Keep all IPC types in `types.ts`; `services/warp.ts` imports from it only. No duplicate interfaces.
 
 - [ ] **Add `tsc --noEmit` to CI**
   - `package.json:12` add `"typecheck": "tsc --noEmit"` and run in `release.yml` before `svelte-check`.

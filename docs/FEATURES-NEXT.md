@@ -1,6 +1,7 @@
 # Warp — Next Features (v2.1+)
 
 > Windows-only, no bloat. Each feature is a shippable slice that keeps the 5 MB promise.
+> Items marked **Shipped** are in v2.0; only the open items below are future work.
 
 ---
 
@@ -8,23 +9,18 @@
 
 **Effort:** 3 days · **Impact:** high
 
-### Undo for Move / Sync
+### Undo for Move — Shipped (v2.0)
 
-Keep a **7-day trash log** (`.warp-trash.json`) so a mistaken Sync can be undone without hunting `warp.log`.
+- [x] 7-day JSON trash log in `%TEMP%\.warp-trash\` with pruning and 1000-entry / 50 MB caps (`src-tauri/src/trash.rs`).
+- [x] `ResultCards` shows an **Undo move** button on successful Move jobs; calls the `undo_last` command.
 
-- On `Move`/`Sync`, before delete: `{"ts": 171...,"src":"C:\\...","dst":"D:\\...","mode":"sync","deleted": ["..."]}` → `%TEMP%\.warp-trash\2026-08-30.json`
-- UI: `ResultCards` → `Undo` button for 7 days, calls `robocopy dst src /E` reverse (or `move` back)
-- Auto-prunes files older than 7 days on launch
+### Undo for Sync — Shipped (v2.0)
 
-### Disk health preflight
+- [x] Both engines back up destination-only files before deletion and `undo_last` restores them. A backup failure aborts the job before any file is deleted.
 
-Warn if destination is **SMR / slow SD card** that will crawl on 8 lanes → **auto-drop to 2 workers**.
+### Disk health preflight — Shipped (v2.0)
 
-- Check `GetDriveTypeW` + `IsOnUSB` + `GetVolumeInformationW` + write test 64 KB → <10 MB/s → slow
-- If slow + `workers==0 (Auto)` → force `2` and show `⚠ Slow SD — using 2 lanes for best speed`
-- Keeps total thread budget ≈ `/MT:32`
-
-**Done when:** Sync deleted `Photos` → `Undo` restores; SD card shows 2-lane warning and finishes faster than 8-lane.
+- [x] 64 KB health probe (`src-tauri/src/preflight.rs::health_mbps`); <10 MB/s on Auto caps workers at 2 and emits `warp-health-warning`.
 
 ---
 
@@ -32,24 +28,13 @@ Warn if destination is **SMR / slow SD card** that will crawl on 8 lanes → **a
 
 **Effort:** 1 day each · **Impact:** medium
 
-### Filter
+### Filter — Shipped (v2.0)
 
-`*.tmp` / `node_modules` exclude box (one line, uses `/XF /XD` — robocopy already supports it).
+- [x] `OptionsPanel` skip-junk input (`*.tmp; node_modules; …`) → `/XF /XD` via `parse_filter` and `shard_args_with_filter`.
 
-- `OptionsPanel` → `Exclude: [__________]` placeholder `*.tmp; node_modules; .git`
-- Parses `;` or `,` → `["*.tmp","node_modules"]`
-- Appends `/XF *.tmp /XD node_modules` to `shard_args`/`warp_file_op_sync`
-- Stored in `QueueJob.preset.filter?: string`
+### Compare before copy — Shipped (v2.0)
 
-### Compare before copy
-
-Dry-run button that shows **"3,204 files · 12.4 GB will copy, 45 will be skipped"**
-
-- Calls existing `scan(source,dest,mode)` (`/L /E /BYTES`) without copying
-- UI: `Compare` chip next to `Copy Files` → modal with `fmtFiles` + `fmtBytes` + `skipped`
-- No copy, no side effects
-
-**Done when:** `*.log` files are skipped via `/XF`; Compare shows correct counts without copying.
+- [x] Compare button runs `compare_transfer` (`engine_seq::compare`, `/L /E /BYTES`) and shows files, bytes, skips and Sync deletes without changing anything.
 
 ---
 
@@ -57,23 +42,24 @@ Dry-run button that shows **"3,204 files · 12.4 GB will copy, 45 will be skippe
 
 **Effort:** 1–2 days · **Impact:** medium (for perfectionists)
 
-### Hash verify toggle
+### Hash verify toggle — Shipped (v2.0)
 
-Optional **SHA-256** for that one perfect backup (keep structural as default — it's already fast).
+- [x] `Verify: Off / Quick (structural) / Hash (SHA-256)` in `OptionsPanel`.
+- [x] `verify_with_mode` streams 1 MB chunks and compares digests; `ResultCards` reports the mode.
 
-- `OptionsPanel` → `Verify: [Structural ▼] / Hash (slow)`
-- Structural = current `verify_transfer` (`/L` re-compare, `lib.rs:663`)
-- Hash = streaming `sha2` 1 MB chunks, compare digests, show `hashMismatches: string[]` in `ResultCards`
-- Default stays structural
+### Portable mode — Shipped (v2.0)
 
-### Portable mode
+- [x] `Warp.exe --portable` (or `WARP_PORTABLE=1`) disables self-update, creates `%TEMP%\warp-portable` and shows a Portable badge. App-managed logs/trash remain in `%TEMP%`; WebView2's localStorage profile is browser-managed.
 
-`Warp_*.exe` that runs without install (just `./Warp.exe --portable`).
+**Done when:** Compare shows correct counts without copying; portable exe runs from USB without install.
 
-- `tauri.conf.json:50` add `bundle.targets` `portable` via `tauri-plugin-single-instance` + `--portable` flag that skips `NSIS` and writes `%TEMP%` only
-- No registry, no `%APPDATA%`, queue/presets stored next to exe
+---
 
-**Done when:** Hash finds a 1-byte-flipped file that structural would miss; portable exe runs from USB without install.
+## 4. Multi-job queue — Shipped (v2.0)
+
+- [x] `queue.svelte.ts` store with zod-validated `warp-queue` persistence, dedupe, and sequential execution.
+- [x] `QueuePanel` UI: add / load / remove / clear / run, with `Job N of M` in `ProgressCard` and a combined summary.
+- [x] Ten Playwright UI scenarios now run with a mocked Tauri IPC shim (`e2e/support/tauri-mock.ts`).
 
 ---
 
@@ -83,10 +69,8 @@ Cloud sync, built-in scheduler service, or file preview — they bloat the 5 MB 
 
 ## Suggested order
 
-1. **Filter** + **Compare** → 2 days, biggest "wow" for power users (Power-user polish)
-2. **Undo** + **Disk health** → 2 days, safety net
-3. **Hash verify** + **Portable** → 2 days, perfectionist tier (Trust) — _skipped per decision_
+All v2.1 candidates from the previous plan have shipped. Next ideas: per-shard `/Z` resume and a scheduler.
 
 ---
 
-_Source of truth: `src-tauri/src/lib.rs:1`, `src/lib/stores/transfer.svelte.ts:1`, `docs/WHITEPAPER.md:1`. Update this file when a feature ships._
+_Source of truth: `docs/ARCHITECTURE.md`, `docs/WHITEPAPER.md`, `ROADMAP.md`. Update this file when a feature ships._

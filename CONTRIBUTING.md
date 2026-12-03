@@ -53,9 +53,9 @@ src-tauri/src/
 
 ```bash
 # Preview what release will do (no changes)
-npm run release -- 1.2.5
+npm run release -- 2.0.1
 # Actually bump + build + tag + push both repos (warp + warp-site)
-npm run release:apply -- 1.2.5
+npm run release:apply -- 2.0.1
 # Then publish the draft GitHub Release that CI creates
 ```
 

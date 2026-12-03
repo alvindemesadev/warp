@@ -1,5 +1,6 @@
 <script lang="ts">
   import { basename, fmtBytes, fmtFiles } from "$lib/format";
+  import { isSpecialPath } from "$lib/transfer";
   import type { PathInfo } from "$lib/types";
   let {
     sourcePath,
@@ -31,12 +32,6 @@
     onSwap: () => void;
   } = $props();
 
-  function isSpecialPath(p: string): string | null {
-    const lower = p.toLowerCase();
-    if (lower.includes("onedrive")) return "OneDrive path — ensure files are downloaded locally";
-    if (p.startsWith("\\\\")) return "Network path — speed may be limited";
-    return null;
-  }
   const sourceWarning = $derived(sourcePath ? isSpecialPath(sourcePath) : null);
   const destWarning = $derived(destPath ? isSpecialPath(destPath) : null);
   const sourceUsb = $derived(sourceInfo?.removable ?? false);

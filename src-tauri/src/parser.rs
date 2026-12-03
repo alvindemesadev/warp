@@ -2,16 +2,14 @@
 // Parser — locale-robust robocopy output. Extracted from lib.rs for Phase 2.
 // Parity: this is the single source for `RoboLine` classification; `pool.rs` and `lib.rs` import from here.
 
+use crate::robocopy::basename;
+
 pub enum RoboLine {
     FileHeader { is_same: bool, is_error: bool, size: u64, name: String },
     Extra { size: u64, name: String },
     Percent(f64),
     Speed(u64),
     Skip,
-}
-
-fn basename(path: &str) -> String {
-    path.replace('\\', "/").split('/').rfind(|s| !s.is_empty()).unwrap_or(path).to_string()
 }
 
 /// Parse one line of robocopy output. See `lib.rs:549` docs for column-structure rationale.
@@ -104,15 +102,13 @@ mod tests {
 
     #[test]
     fn parse_line_never_panics_on_random() {
-        // Quick smoke: feed 1k random strings, ensure no panic and FileHeader name non-empty.
+        // Quick smoke: feed 1k random strings; merely calling the parser proves
+        // it never panics (the proptests below check the returned variants).
         let mut rng = proptest::test_runner::TestRunner::deterministic();
         let strat = any::<String>();
         for _ in 0..1000 {
             let s = strat.new_tree(&mut rng).unwrap().current();
-            let r = parse_line(&s);
-            if let RoboLine::FileHeader { name, .. } = r {
-                assert!(!name.is_empty() || name.is_empty(), "name check");
-            }
+            let _ = parse_line(&s);
         }
     }
 

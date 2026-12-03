@@ -5,6 +5,8 @@ export class UiStore {
   showSyncWarning = $state(false);
   dropConflict = $state(false);
   showRecent = $state(false);
+  showQueue = $state(false);
+  showCompare = $state(false);
   showAppearance = $state(false);
   dragTarget = $state<"source" | "dest" | null>(null);
   isDragging = $state(false);
@@ -28,13 +30,15 @@ export class UiStore {
     this.showSyncWarning = false;
     this.dropConflict = false;
     this.showRecent = false;
+    this.showQueue = false;
+    this.showCompare = false;
     this.showAppearance = false;
     this.dragTarget = null;
     this.isDragging = false;
     this._pendingDrop = "";
   }
 
-  loadThemeAndScale() {
+  loadThemeAndScale(resizeWin = true) {
     try {
       const t = localStorage.getItem("warp-theme") as "dark" | "light" | null;
       if (t === "dark" || t === "light") this.theme = t;
@@ -44,7 +48,7 @@ export class UiStore {
     } catch {
       this.scale = 1.0;
     }
-    this.applyThemeAndScale(true);
+    this.applyThemeAndScale(resizeWin);
   }
 
   setTheme(v: "dark" | "light") {
@@ -90,10 +94,10 @@ export class UiStore {
     const root = document.documentElement;
     root.setAttribute("data-theme", this.theme);
     root.setAttribute("data-scale", String(this.scale));
-    // CSS variable and zoom for proportional UI scaling
+    // Phase 7: single accessible mechanism — CSS var + root font-size (rem).
+    // Non-standard `zoom` removed (breaks Firefox/a11y text-spacing).
     root.style.setProperty("--scale", String(this.scale));
     root.style.fontSize = `calc(16px * ${this.scale})`;
-    root.style.zoom = String(this.scale);
     if (resizeWin) {
       void this.resizeWindow();
     }

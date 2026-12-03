@@ -6,7 +6,7 @@ Email **alvin@example.com** (replace with real contact) or open a private securi
 
 ## Scope
 
-- **In scope:** `robocopy` wrapper, path handling, updater signature verification (`src-tauri/src/lib.rs:2112` `updater_signing` test), log redaction (`warp.log` hashed paths), CSP (`tauri.conf.json:31`), JobObject kill-on-close (`lib.rs:27`).
+- **In scope:** `robocopy` wrapper, path handling, updater signature verification (`src-tauri/src/lib.rs:452` `updater_signing` test), log redaction (`warp.log` hashed paths), CSP (`tauri.conf.json:31`), JobObject kill-on-close (`platform.rs:43`).
 - **Out of scope:** Unsigned installer SmartScreen bypass is **by design** (no paid cert, minisign-verified updater instead, `README.md:282`). Physical access, social engineering.
 
 ## Updater Verification

@@ -5,6 +5,8 @@
 export type Mode = "copy" | "move" | "sync";
 export type Conflict = "overwrite" | "skip";
 export type FolderMode = "into" | "merge";
+/** Phase 4: honest verify — structural (size+time) vs hash (SHA-256). */
+export type VerifyMode = "structural" | "hash";
 
 export type PathInfo = {
   files: number;
@@ -46,6 +48,31 @@ export type WarpSummary = {
   workersUsed?: number;
   /** Files recovered by the automatic retry pass. */
   retriedOk?: number;
+  /** How verification was performed: "structural" | "hash" | "" (none). */
+  verifyMode?: VerifyMode | string;
+};
+
+/** Result of the read-only Compare dry run. */
+export type CompareSummary = {
+  bytes: number;
+  files: number;
+  skipped: number;
+  extra: number;
+};
+
+/** A saved transfer configuration waiting in the queue. */
+export type QueueJob = {
+  id: string;
+  source: string;
+  dest: string;
+  mode: Mode;
+  conflict: Conflict;
+  folderMode: FolderMode;
+  throttle: number;
+  verify: boolean;
+  verifyMode: VerifyMode;
+  workers?: number | undefined;
+  filter?: string | undefined;
 };
 
 export type RecentEntry = {

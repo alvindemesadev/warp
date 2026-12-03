@@ -24,7 +24,19 @@ describe("getOverlappingPath", () => {
     expect(getOverlappingPath("C:\\src", "C:\\src\\dest", "into")).toBeTruthy();
   });
   it("source inside dest", () => {
-    expect(getOverlappingPath("C:\\a\\b\\c", "C:\\a", "into")).toMatch(/inside the destination/);
+    // into: source C:\a\b\c writes to the sibling C:\a\c -> safe
+    expect(getOverlappingPath("C:\\a\\b\\c", "C:\\a", "into")).toBeNull();
+    // merge: effective dest C:\a is an ancestor of the source -> guarded
+    expect(getOverlappingPath("C:\\a\\b\\c", "C:\\a", "merge")).toMatch(/inside the destination/);
+  });
+  it("pasting a nested folder into an ancestor (into) is allowed", () => {
+    expect(
+      getOverlappingPath(
+        "C:\\Users\\Me\\Documents\\Projects\\appointment-system",
+        "C:\\Users\\Me\\Documents",
+        "into",
+      ),
+    ).toBeNull();
   });
   it("merge vs into", () => {
     // merge: effectiveB = dest as-is, so C:\a vs C:\a\Photos (merge) is inside source, but Photosis not appended

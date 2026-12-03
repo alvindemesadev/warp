@@ -23,7 +23,12 @@ export function getOverlappingPath(
   if (a === b || a === effectiveB) return "Source and destination are the same folder";
   if (effectiveB.startsWith(a + "/"))
     return "Destination is inside the source — would copy into itself";
-  if (a.startsWith(b + "/")) return "Source is inside the destination — may cause recursion";
+  // Compare against the *effective* destination: "into" appends the source
+  // folder name, so pasting a nested folder into an ancestor (e.g. a project
+  // into Documents) writes to a sibling and is safe. Only "merge" — where the
+  // destination is the ancestor itself — can recurse.
+  if (a.startsWith(effectiveB + "/"))
+    return "Source is inside the destination — may cause recursion";
   return null;
 }
 

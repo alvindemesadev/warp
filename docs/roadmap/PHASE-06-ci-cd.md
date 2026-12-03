@@ -57,13 +57,13 @@ Current `release.yml:26` already good: `setup-node 20` + `rust-toolchain` + `rus
 ### 6.2 Release Hardening (1–2 days)
 
 - [ ] **Fail release if unsigned**
-  - After `tauri-action` step, assert `*.exe.sig` + `*.msi.sig` + `latest.json` exist and `lib.rs:2112` updater sig test passes. Today `scripts/build.js:25` only warns.
+  - After `tauri-action` step, assert `*.exe.sig` + `*.msi.sig` + `latest.json` exist and `lib.rs:452` updater sig test passes. Today `scripts/build.js:25` only warns.
 
 - [ ] **SBOM & provenance**
   - Add `anchore/sbom-action` for `package.json` + `Cargo.lock` → attach `sbom.spdx.json` to release. Add `sigstore` provenance or at least `sha256` checksums file alongside `Warp_*.exe`.
 
 - [ ] **Version single source**
-  - Keep `tauri.conf.json:4` as source, `check-versions.js:22` already checks `Cargo.toml`/`package.json`/`+page.svelte:373` `APP_VERSION`. After Phase 2, `APP_VERSION` lives in `stores/updater` — update checker accordingly.
+  - Keep `tauri.conf.json:4` as source, `check-versions.js:22` checks `Cargo.toml`/`package.json`/`src/lib/stores/updater.svelte.ts:12` `APP_VERSION` (moved there in Phase 2).
 
 - [ ] **Cache `npm` in `release.yml`**
   - Add `cache: 'npm'` to `setup-node` (already planned for `ci.yml`).

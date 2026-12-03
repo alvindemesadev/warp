@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { PathInfo, WarpProgress, WarpSummary } from "$lib/types";
+import type { CompareSummary, PathInfo, WarpProgress, WarpSummary } from "$lib/types";
 
 export async function getPathInfo(path: string): Promise<PathInfo> {
   return invoke<PathInfo>("get_path_info", { path });
@@ -16,8 +16,12 @@ export async function warpFileOp(args: {
   verify: boolean;
   workers: number;
   filter?: string | undefined;
+  verifyMode?: string | undefined;
 }): Promise<WarpSummary> {
-  return invoke<WarpSummary>("warp_file_op", args);
+  return invoke<WarpSummary>("warp_file_op", {
+    ...args,
+    verifyMode: args.verifyMode ?? "structural",
+  });
 }
 
 export async function cancelWarp(): Promise<void> {
@@ -26,6 +30,32 @@ export async function cancelWarp(): Promise<void> {
 
 export async function pauseWarp(paused: boolean): Promise<void> {
   return invoke("pause_warp", { paused });
+}
+
+/** Reverse the last Move or backed-up Sync using the 7-day trash log. */
+export async function undoLast(): Promise<string> {
+  return invoke<string>("undo_last");
+}
+
+/** Quick write-speed probe for the destination (MB/s), or null if unavailable. */
+export async function checkHealth(path: string): Promise<number | null> {
+  return invoke<number | null>("check_health", { path });
+}
+
+/** True when the app was launched with --portable (no installer, no self-update). */
+export async function portableMode(): Promise<boolean> {
+  return invoke<boolean>("portable_mode");
+}
+
+/** Read-only dry run: what a transfer would copy, skip, or delete. */
+export async function compareTransfer(args: {
+  source: string;
+  destination: string;
+  mode: string;
+  folderMode: string;
+  filter?: string | undefined;
+}): Promise<CompareSummary> {
+  return invoke<CompareSummary>("compare_transfer", { ...args });
 }
 
 export async function listenHealthWarning(cb: (slow: boolean) => void): Promise<WarpEventUnlisten> {

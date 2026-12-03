@@ -221,7 +221,18 @@ fn split_dir(
     out: &mut Vec<Shard>,
 ) {
     let listing = list_children(src_dir);
+    split_dir_with_listing(src_dir, dst_dir, listing, total_bytes, depth, next_id, out);
+}
 
+fn split_dir_with_listing(
+    src_dir: &str,
+    dst_dir: &str,
+    listing: ChildrenList,
+    total_bytes: u64,
+    depth: u32,
+    next_id: &mut u64,
+    out: &mut Vec<Shard>,
+) {
     // Loose files at this level -> one root-only shard (/LEV:1).
     if !listing.files.is_empty() {
         let bytes = listing.files.iter().map(|f| f.size).sum();
@@ -240,33 +251,56 @@ fn split_dir(
     for child in &listing.dirs {
         let (bytes, files) = crate::dir_stats(&child.path);
         let child_dst = join_win(dst_dir, &child.name);
-        if depth < MAX_SPLIT_DEPTH && should_split(&child.path, bytes, files, total_bytes) {
-            split_dir(&child.path, &child_dst, total_bytes, depth + 1, next_id, out);
-        } else {
-            *next_id += 1;
-            out.push(Shard {
-                id: *next_id,
-                src: child.path.clone(),
-                dst: child_dst,
-                est_bytes: bytes,
-                est_files: files,
-                root_only: false,
-                chunk_files: None,
-            });
+        if depth < MAX_SPLIT_DEPTH {
+            if let Some(child_listing) =
+                should_split_listing(&child.path, bytes, files, total_bytes)
+            {
+                split_dir_with_listing(
+                    &child.path,
+                    &child_dst,
+                    child_listing,
+                    total_bytes,
+                    depth + 1,
+                    next_id,
+                    out,
+                );
+                continue;
+            }
         }
+        *next_id += 1;
+        out.push(Shard {
+            id: *next_id,
+            src: child.path.clone(),
+            dst: child_dst,
+            est_bytes: bytes,
+            est_files: files,
+            root_only: false,
+            chunk_files: None,
+        });
     }
 }
 
 /// A child is worth splitting when it dominates the job or has high file count.
-fn should_split(child_path: &str, child_bytes: u64, child_files: u64, total_bytes: u64) -> bool {
+/// Returns its pre-fetched `ChildrenList` so `split_dir_with_listing` avoids a second scan.
+fn should_split_listing(
+    child_path: &str,
+    child_bytes: u64,
+    child_files: u64,
+    total_bytes: u64,
+) -> Option<ChildrenList> {
     let cost = child_bytes.saturating_add(child_files.saturating_mul(FILE_OVERHEAD));
     if cost < 64 * 1024 * 1024 && child_files < 500 {
-        return false;
+        return None;
     }
     if total_bytes > 0 && child_bytes * 100 < total_bytes * DOMINANT_PCT && child_files < 500 {
-        return false;
+        return None;
     }
-    list_children(child_path).dirs.len() >= 2
+    let listing = list_children(child_path);
+    if listing.dirs.len() >= 2 {
+        Some(listing)
+    } else {
+        None
+    }
 }
 
 struct Entry {

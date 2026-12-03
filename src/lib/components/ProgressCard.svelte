@@ -8,9 +8,9 @@
     filesTotal,
     etaSeconds,
     isIndeterminate,
-    isQueueRunning,
-    queueIndex,
-    queueTotal,
+    isQueueRunning = false,
+    queueIndex = 0,
+    queueTotal = 0,
     sourcePath,
     destPath,
     transferredFiles,
@@ -28,9 +28,9 @@
     filesTotal: number;
     etaSeconds: number;
     isIndeterminate: boolean;
-    isQueueRunning: boolean;
-    queueIndex: number;
-    queueTotal: number;
+    isQueueRunning?: boolean;
+    queueIndex?: number;
+    queueTotal?: number;
     sourcePath: string;
     destPath: string;
     transferredFiles: string[];
@@ -51,7 +51,7 @@
 </script>
 
 <div class="card">
-  {#if isQueueRunning}
+  {#if isQueueRunning && queueTotal > 1}
     <div class="queue-head">
       <span class="queue-label">Job {queueIndex} of {queueTotal}</span>
       <span class="queue-path">{basename(sourcePath)} → {basename(destPath)}</span>

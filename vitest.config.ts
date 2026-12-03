@@ -16,13 +16,12 @@ export default defineConfig({
         "src/lib/stores/**/*.svelte.ts",
         "src/lib/components/**",
         "src/lib/services/warp.ts",
-        "src/lib/tauri.ts",
         "src/lib/types.ts",
         "src-tauri/**",
         "warp-site/**",
       ],
       thresholds: {
-        // Phase 3: 77% now, target 95%/90% after E2E (see PHASE-03)
+        // Current floor: 70/60/70/70. Actual: ~90% lines (see PHASE-03 stretch targets).
         lines: 70,
         branches: 60,
         functions: 70,

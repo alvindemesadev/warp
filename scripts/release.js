@@ -119,7 +119,7 @@ function capture(cmd, args, opts = {}) {
 function pruneOldInstallers(dir) {
   if (!fs.existsSync(dir)) return;
   for (const f of fs.readdirSync(dir)) {
-    // Matches Warp_1.2.3_x64-setup.exe and Warp_1.2.3_x64_en-US.msi.
+    // Matches Warp_<version>_x64-setup.exe and Warp_<version>_x64_en-US.msi.
     if (!/Warp_\d+\.\d+\.\d+_x64(-setup)?(_en-US)?\.(exe|msi)$/.test(f)) continue;
     if (f === exeName(version) || f === msiName(version)) continue;
     console.log(`  - ${rel(path.join(dir, f))}`);
@@ -150,10 +150,11 @@ replaceIn(
 );
 replaceIn("package.json", `"version": "${CURRENT}"`, `"version": "${version}"`);
 replaceIn(
-  "src/routes/+page.svelte",
-  `let APP_VERSION = $state("${CURRENT}")`,
-  `let APP_VERSION = $state("${version}")`,
+  "src/lib/stores/updater.svelte.ts",
+  `APP_VERSION = $state("${CURRENT}")`,
+  `APP_VERSION = $state("${version}")`,
 );
+replaceIn("docs/WHITEPAPER.md", `**Version:** ${CURRENT}`, `**Version:** ${version}`);
 replaceIn("README.md", `Warp_${CURRENT}_x64`, `Warp_${version}_x64`, { all: true });
 replaceIn("README.md", `git tag v${CURRENT}`, `git tag v${version}`);
 // Version badge (shields.io) — keep it in sync with the release.

@@ -37,6 +37,22 @@ describe("transfer store canStart", () => {
     expect(transfer.canStart).toBe(false);
   });
 
+  it("handleProgress sets direct percentage", () => {
+    transfer.resetTransferOnly();
+    transfer.handleProgress({
+      percentage: 50,
+      currentFile: "C:\\a\\file.txt",
+      speed: "10 MB/s",
+      filesDone: 1,
+      filesTotal: 2,
+      indeterminate: false,
+      bytesPerSec: 10_000,
+      bytesDone: 500,
+      totalBytes: 1000,
+    });
+    expect(transfer.progress).toBe(50);
+  });
+
   it("caps transferredFiles at 200", () => {
     transfer.transferredFiles = [];
     for (let i = 0; i < 250; i++) {
@@ -55,5 +71,15 @@ describe("transfer store canStart", () => {
     expect(transfer.transferredFiles.length).toBeLessThanOrEqual(200);
     // BufReader streaming invariant: never buffers whole output (checked via slice)
     expect(transfer.transferredFiles[0]).toBe("file249.txt");
+    expect(transfer.transferredFiles.length).toBeLessThanOrEqual(20);
+  });
+
+  it("caps errorLogs at 500 plus truncation notice", () => {
+    transfer.resetTransferOnly();
+    for (let i = 0; i < 600; i++) {
+      transfer.handleWarpError(`error ${i}`);
+    }
+    expect(transfer.errorLogs.length).toBe(501);
+    expect(transfer.errorLogs[500]).toContain("truncated");
   });
 });

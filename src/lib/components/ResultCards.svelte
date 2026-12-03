@@ -8,6 +8,8 @@
     destPath,
     errorLogs = [],
     onReset,
+    onUndo,
+    undoing = false,
   }: {
     summary: WarpSummary;
     mode: string;
@@ -15,6 +17,8 @@
     destPath: string;
     errorLogs: string[];
     onReset: () => void;
+    onUndo?: () => void;
+    undoing?: boolean;
   } = $props();
 </script>
 
@@ -82,8 +86,8 @@
             class:verify--warn={summary.verifyMismatches !== 0}
           >
             {summary.verifyMismatches === 0
-              ? "✓ Verified — all files match"
-              : `⚠ Verified — ${summary.verifyMismatches} file${summary.verifyMismatches === 1 ? "" : "s"} differ`}
+              ? `✓ Verified (${summary.verifyMode === "hash" ? "SHA-256" : "size+time"}) — all files match`
+              : `⚠ Verified (${summary.verifyMode === "hash" ? "SHA-256" : "size+time"}) — ${summary.verifyMismatches} file${summary.verifyMismatches === 1 ? "" : "s"} differ`}
           </p>
         {/if}
       </div>
@@ -150,7 +154,14 @@
     </div>
   {/if}
 
-  <button onclick={onReset} class="btn">New Transfer</button>
+  <div class="result-actions">
+    {#if (mode === "move" || mode === "sync") && summary.failed === 0 && !summary.cancelled && onUndo}
+      <button onclick={onUndo} class="btn btn--undo" disabled={undoing}>
+        {undoing ? "Undoing…" : mode === "sync" ? "Undo sync" : "Undo move"}
+      </button>
+    {/if}
+    <button onclick={onReset} class="btn">New Transfer</button>
+  </div>
 </div>
 
 <style>
@@ -373,6 +384,11 @@
     color: var(--red);
     margin: 0;
   }
+  .result-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
   .btn {
     width: 100%;
     padding: 12px;
@@ -390,5 +406,19 @@
   }
   .btn:hover {
     background: var(--accent-hover);
+  }
+  .btn--undo {
+    background: var(--surface-2);
+    color: var(--text-primary);
+    border: 1px solid var(--glass-border);
+    box-shadow: none;
+  }
+  .btn--undo:hover {
+    background: var(--surface-3);
+    color: var(--accent);
+  }
+  .btn:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
   }
 </style>

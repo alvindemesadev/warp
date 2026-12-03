@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 
-// Snapshot the IPC contract — prevents drift between Rust (lib.rs:90, lib.rs:111) and TS (types.ts:17,33).
+// Snapshot the IPC contract — prevents drift between Rust (types.rs) and TS (types.ts).
 // If this test fails, the Tauri `invoke`/`emit` payloads have diverged.
 
 const warpProgressKeys = [
@@ -32,6 +32,7 @@ const warpSummaryKeys = [
   "verifyMismatches",
   "workersUsed",
   "retriedOk",
+  "verifyMode",
 ] as const;
 
 describe("IPC contract snapshot", () => {
@@ -69,16 +70,17 @@ describe("IPC contract snapshot", () => {
         "transferred",
         "verified",
         "verifyMismatches",
+        "verifyMode",
         "workersUsed",
       ]
     `);
   });
 
-  // The snapshot above is intentionally sorted. Keep the canonical order in types.ts matching lib.rs serde rename_all="camelCase".
+  // The snapshot above is intentionally sorted. Keep the canonical order in types.ts matching Rust serde rename_all="camelCase".
   it("has no extra/missing optional fields", () => {
     // Optional fields must remain optional — check that we didn't accidentally make them required.
     const optionalProgress = ["activeWorkers", "shardsDone", "shardsTotal"];
-    const optionalSummary = ["workersUsed", "retriedOk"];
+    const optionalSummary = ["workersUsed", "retriedOk", "verifyMode"];
     for (const k of optionalProgress) expect(warpProgressKeys).toContain(k);
     for (const k of optionalSummary) expect(warpSummaryKeys).toContain(k);
   });

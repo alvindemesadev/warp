@@ -4,9 +4,9 @@
 // Phase 2.4: zod schemas + versioned persistence `{ v: 1, data: [...] }` with backwards compat.
 
 import { z } from "zod";
-import type { Mode, Conflict, RecentEntry } from "./types";
+import type { Mode, Conflict, RecentEntry, QueueJob } from "./types";
 
-export type { Mode, Conflict, RecentEntry };
+export type { Mode, Conflict, RecentEntry, QueueJob };
 
 const STORAGE_VERSION = 1;
 
@@ -21,6 +21,24 @@ const RecentEntrySchema = z.object({
   duration_ms: z.number().finite(),
   timestamp: z.number().finite(),
 });
+
+const QueueJobSchema = z.object({
+  id: z.string(),
+  source: z.string().min(1),
+  dest: z.string().min(1),
+  mode: ModeSchema,
+  conflict: z.enum(["overwrite", "skip"]),
+  folderMode: z.enum(["into", "merge"]),
+  throttle: z.number().finite().min(0).max(500),
+  verify: z.boolean(),
+  verifyMode: z.enum(["structural", "hash"]),
+  workers: z.number().int().min(0).max(8).optional(),
+  filter: z.string().optional(),
+});
+
+export function isValidQueueJob(v: unknown): v is QueueJob {
+  return QueueJobSchema.safeParse(v).success;
+}
 
 export function isValidRecentEntry(v: unknown): v is RecentEntry {
   return RecentEntrySchema.safeParse(v).success;
@@ -83,6 +101,38 @@ export function loadRecent(): RecentEntry[] {
 export function saveRecentEntries(entries: RecentEntry[]): void {
   try {
     localStorage.setItem("warp-recent", JSON.stringify({ v: STORAGE_VERSION, data: entries }));
+  } catch {}
+}
+
+export function loadQueue(): QueueJob[] {
+  try {
+    const raw = localStorage.getItem("warp-queue");
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    const valid = unwrapVersioned<QueueJob>(parsed, isValidQueueJob);
+    if (valid.length === 0) {
+      const wasArray = Array.isArray(parsed);
+      const wasVersioned = isVersionedArray(parsed);
+      const hadItems = wasArray
+        ? parsed.length > 0
+        : wasVersioned
+          ? ((parsed as { data: unknown[] }).data?.length ?? 0) > 0
+          : false;
+      if (hadItems) localStorage.removeItem("warp-queue");
+    }
+    if (!Array.isArray(parsed) && !isVersionedArray(parsed)) throw new Error("not versioned");
+    return valid;
+  } catch {
+    try {
+      localStorage.removeItem("warp-queue");
+    } catch {}
+    return [];
+  }
+}
+
+export function saveQueue(jobs: QueueJob[]): void {
+  try {
+    localStorage.setItem("warp-queue", JSON.stringify({ v: STORAGE_VERSION, data: jobs }));
   } catch {}
 }
 

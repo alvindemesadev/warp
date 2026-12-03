@@ -1,17 +1,25 @@
-<script lang="ts">
+﻿<script lang="ts">
   import { onMount } from "svelte";
   import { getVersion } from "@tauri-apps/api/app";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { basename } from "$lib/format";
+  import { emptyErrorSummary } from "$lib/transfer";
   import { transfer } from "$lib/stores/transfer.svelte";
   import { updater } from "$lib/stores/updater.svelte";
   import { ui } from "$lib/stores/ui.svelte";
+  import { queue } from "$lib/stores/queue.svelte";
+  import type { QueueJob } from "$lib/types";
   import {
     listenWarpProgress,
     listenWarpError,
     listenWarpVerifying,
     listenHealthWarning,
+    undoLast,
+    compareTransfer,
+    portableMode,
   } from "$lib/services/warp";
+  import { setNormalWindow as setNormalWindowSvc } from "$lib/services/window";
+  import { createKeyHandler } from "$lib/services/keyboard";
 
   import Background from "$lib/components/Background.svelte";
   import Toast from "$lib/components/Toast.svelte";
@@ -26,8 +34,12 @@
   import OptionsPanel from "$lib/components/OptionsPanel.svelte";
   import ProgressCard from "$lib/components/ProgressCard.svelte";
   import ResultCards from "$lib/components/ResultCards.svelte";
+  import QueuePanel from "$lib/components/QueuePanel.svelte";
+  import CompareModal from "$lib/components/CompareModal.svelte";
+  import type { CompareSummary } from "$lib/types";
 
   const win = getCurrentWindow();
+  let isPortable = $state(false);
 
   // Keep document theme/scale in sync with ui store
   $effect(() => {
@@ -37,12 +49,21 @@
     ui.applyThemeAndScale(true);
   });
 
+  async function setNormalWindow() {
+    await setNormalWindowSvc(ui);
+  }
+
   onMount(() => {
     getVersion()
       .then((v) => updater.initUpdater(v))
-      .catch(() => {});
+      .catch(() => setNormalWindow());
+    portableMode()
+      .then((p) => (isPortable = p))
+      .catch(() => (isPortable = false));
     transfer.initFromStorage();
-    ui.loadThemeAndScale();
+    queue.initFromStorage();
+    ui.loadThemeAndScale(false);
+    void setNormalWindow();
 
     const unlisten: Array<() => void> = [];
     (async () => {
@@ -103,40 +124,10 @@
       );
     })();
 
-    function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") {
-        if (transfer.isProcessing) transfer.cancelTransfer();
-        else if (transfer.lastSummary) reset();
-        else if (ui.showAppearance) ui.showAppearance = false;
-        else if (ui.showRecent) ui.showRecent = false;
-        else if (ui.showSyncWarning) ui.showSyncWarning = false;
-        else if (ui.dropConflict) ui.dropConflict = false;
-      }
-      if ((e.metaKey || e.ctrlKey) && e.key === "o") {
-        e.preventDefault();
-        void transfer.browseSource();
-      }
-      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key === "o") {
-        e.preventDefault();
-        void transfer.browseDest();
-      }
-      if ((e.metaKey || e.ctrlKey) && (e.key === "=" || e.key === "+")) {
-        e.preventDefault();
-        ui.zoomIn();
-      }
-      if ((e.metaKey || e.ctrlKey) && (e.key === "-" || e.key === "_")) {
-        e.preventDefault();
-        ui.zoomOut();
-      }
-      if ((e.metaKey || e.ctrlKey) && e.key === "0") {
-        e.preventDefault();
-        ui.setScale(1.0);
-      }
-      if (e.key === "Enter" && transfer.canStart && !ui.showSyncWarning) {
-        e.preventDefault();
-        handleStart();
-      }
-    }
+    const onKey = createKeyHandler(transfer, ui, {
+      handleStart,
+      reset,
+    });
     window.addEventListener("keydown", onKey);
     const _autoCheck = setTimeout(() => updater.checkForUpdates(true), 4000);
     return () => {
@@ -158,6 +149,90 @@
   function reset() {
     transfer.resetTransferOnly();
     ui.resetUi();
+  }
+
+  let undoing = $state(false);
+
+  async function undoLastTransfer() {
+    if (undoing) return;
+    undoing = true;
+    try {
+      const message = await undoLast();
+      updater.showToast(message);
+    } catch (e) {
+      updater.showToast(e instanceof Error ? e.message : String(e));
+    } finally {
+      undoing = false;
+    }
+  }
+
+  function addToQueue() {
+    if (queue.add(transfer.currentJobConfig())) {
+      updater.showToast("Added to queue");
+    } else {
+      updater.showToast("That job is already in the queue");
+    }
+  }
+
+  async function loadQueuedJob(job: QueueJob, scan = true) {
+    transfer.sourcePath = job.source;
+    transfer.destPath = job.dest;
+    transfer.mode = job.mode;
+    transfer.conflict = job.conflict;
+    transfer.folderMode = job.folderMode;
+    transfer.throttle = job.throttle;
+    transfer.verify = job.verify;
+    transfer.verifyMode = job.verifyMode;
+    transfer.workers = job.workers ?? 0;
+    transfer.filter = job.filter ?? "";
+    ui.showQueue = false;
+    if (scan) {
+      await Promise.all([transfer.setSource(job.source), transfer.setDest(job.dest)]);
+      transfer.workers = job.workers ?? 0;
+    }
+  }
+
+  async function runQueue() {
+    ui.showQueue = false;
+    const batchErrors: string[] = [];
+    const combined = await queue.run(async (job) => {
+      await loadQueuedJob(job, true);
+      await transfer.startWarp();
+      if (transfer.errorLogs.length > 0) {
+        for (const err of transfer.errorLogs) {
+          if (batchErrors.length < 500) batchErrors.push(err);
+        }
+      }
+      return transfer.lastSummary ?? emptyErrorSummary("Transfer returned no summary");
+    });
+    if (combined) {
+      transfer.lastSummary = combined;
+      transfer.errorLogs = batchErrors;
+    }
+  }
+
+  let compareResult = $state<CompareSummary | null>(null);
+  let compareBusy = $state(false);
+  let compareError = $state("");
+
+  async function runCompare() {
+    ui.showCompare = true;
+    compareBusy = true;
+    compareError = "";
+    compareResult = null;
+    try {
+      compareResult = await compareTransfer({
+        source: transfer.sourcePath,
+        destination: transfer.destPath,
+        mode: transfer.mode,
+        folderMode: transfer.folderMode,
+        filter: transfer.filter || undefined,
+      });
+    } catch (e) {
+      compareError = e instanceof Error ? e.message : String(e);
+    } finally {
+      compareBusy = false;
+    }
   }
 </script>
 
@@ -203,6 +278,22 @@
     onClose={() => (ui.showRecent = false)}
   />
 {/if}
+{#if ui.showQueue}
+  <QueuePanel
+    {queue}
+    onLoad={loadQueuedJob}
+    onRun={runQueue}
+    onClose={() => (ui.showQueue = false)}
+  />
+{/if}
+{#if ui.showCompare}
+  <CompareModal
+    result={compareResult}
+    busy={compareBusy}
+    error={compareError}
+    onClose={() => (ui.showCompare = false)}
+  />
+{/if}
 {#if ui.showAppearance}
   <AppearanceModal onClose={() => (ui.showAppearance = false)} />
 {/if}
@@ -239,7 +330,9 @@
   <div class="shell">
     <div class="header">
       <h1 class="header-title">Warp</h1>
-      <p class="header-sub">High-speed file transfer</p>
+      <p class="header-sub">
+        High-speed file transfer{#if isPortable}<span class="portable-badge"> · Portable</span>{/if}
+      </p>
     </div>
 
     {#if transfer.isProcessing}
@@ -251,9 +344,9 @@
         filesTotal={transfer.filesTotal}
         etaSeconds={transfer.etaSeconds}
         isIndeterminate={transfer.isIndeterminate}
-        isQueueRunning={false}
-        queueIndex={0}
-        queueTotal={0}
+        isQueueRunning={queue.isRunning}
+        queueIndex={queue.index}
+        queueTotal={queue.total}
         sourcePath={transfer.sourcePath}
         destPath={transfer.destPath}
         transferredFiles={transfer.transferredFiles}
@@ -294,6 +387,7 @@
         bind:conflict={transfer.conflict}
         bind:throttle={transfer.throttle}
         bind:verify={transfer.verify}
+        bind:verifyMode={transfer.verifyMode}
         bind:customSpeed={transfer.customSpeed}
         bind:customSpeedValue={transfer.customSpeedValue}
         bind:workers={transfer.workers}
@@ -316,8 +410,8 @@
       {#if transfer.crossDriveMove}
         <div class="warn warn--orange">
           <p class="warn-text">
-            ! <strong>Cross-drive move:</strong> Robocopy will copy files to {transfer.sourceInfo
-              ?.drive ?? "dest"} then delete from {transfer.destInfo?.drive ?? "source"}. If
+            ! <strong>Cross-drive move:</strong> Robocopy will copy files to {transfer.destInfo
+              ?.drive ?? "dest"} then delete from {transfer.sourceInfo?.drive ?? "source"}. If
             cancelled mid-transfer, source files may be partially deleted. Consider using
             <strong>Copy</strong> instead.
           </p>
@@ -337,6 +431,17 @@
         class:engage--disabled={!transfer.canStart}
         style="margin-top: 14px">{transfer.startLabel}</button
       >
+
+      <div class="queue-actions">
+        <button onclick={addToQueue} disabled={!transfer.canStart} class="queue-btn"
+          >+ Add to queue</button
+        >
+        <button onclick={() => (ui.showQueue = !ui.showQueue)} class="queue-btn"
+          >Queue ({queue.jobs.length})</button
+        >
+        <button onclick={runCompare} disabled={!transfer.canStart} class="queue-btn">Compare</button
+        >
+      </div>
 
       <p class="hint">
         {#if transfer.sourcePath && transfer.destPath && transfer.sourceInfo && !transfer.sourceInfo.isFile && !transfer.destInfo?.isFile}
@@ -359,17 +464,21 @@
         destPath={transfer.destPath}
         errorLogs={transfer.errorLogs}
         onReset={reset}
+        onUndo={undoLastTransfer}
+        {undoing}
       />
     {/if}
 
-    <button
-      onclick={() => updater.checkForUpdates()}
-      disabled={updater.updateState === "checking"}
-      title="Check for updates"
-      class="check-updates"
-    >
-      {updater.updateState === "checking" ? "Checking..." : "Check for updates"}
-    </button>
+    {#if !isPortable}
+      <button
+        onclick={() => updater.checkForUpdates()}
+        disabled={updater.updateState === "checking"}
+        title="Check for updates"
+        class="check-updates"
+      >
+        {updater.updateState === "checking" ? "Checking..." : "Check for updates"}
+      </button>
+    {/if}
   </div>
 </main>
 
@@ -414,6 +523,10 @@
     font-weight: 500;
     color: var(--text-secondary);
     letter-spacing: 0.01em;
+  }
+  .portable-badge {
+    color: var(--accent);
+    font-weight: 700;
   }
   .warn {
     border-radius: 12px;
@@ -468,6 +581,29 @@
     color: var(--text-secondary);
     cursor: not-allowed;
     box-shadow: none;
+  }
+  .queue-actions {
+    display: flex;
+    gap: 8px;
+    margin-top: 8px;
+  }
+  .queue-btn {
+    flex: 1;
+    padding: 9px;
+    border-radius: 11px;
+    border: 1px solid var(--glass-border);
+    background: var(--glass-bg);
+    color: var(--text-primary);
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .queue-btn:hover:not(:disabled) {
+    background: var(--glass-hover);
+  }
+  .queue-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
   }
   .hint {
     text-align: center;

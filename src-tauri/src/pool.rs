@@ -15,11 +15,8 @@ use std::io::BufRead;
 use std::sync::Mutex;
 use std::time::Instant;
 
-use crate::{fmt_speed, overall_pct, parse_line, RoboLine, WarpProgress};
-
-const LARGE_THRESHOLD: u64 = 10 * 1024 * 1024;
-const EMIT_MIN_INTERVAL_MS: u128 = 150;
-const SPEED_WINDOW_MS: u128 = 400;
+use crate::progress::{fmt_speed, overall_pct, EmitThrottle, SpeedEwma, LARGE_THRESHOLD};
+use crate::{parse_line, RoboLine, WarpProgress};
 
 // — Tracker -------------------------------------------------------------------
 
@@ -49,14 +46,10 @@ pub(crate) struct Tracker {
     large_threshold: u64,
     pending_large: Option<PendingLarge>,
 
-    last_emitted_pct: u32,
-    last_emit_time: Instant,
     indeterminate_tick: u32,
 
-    pub last_speed_str: String,
-    last_bps: u64,
-    speed_window_bytes: u64,
-    speed_window_start: Instant,
+    pub(crate) speed: SpeedEwma,
+    pub(crate) emit: EmitThrottle,
 }
 
 impl Tracker {
@@ -78,13 +71,9 @@ impl Tracker {
             defer_large,
             large_threshold: LARGE_THRESHOLD,
             pending_large: None,
-            last_emitted_pct: u32::MAX, // force first emit
-            last_emit_time: Instant::now(),
             indeterminate_tick: 0,
-            last_speed_str: String::new(),
-            last_bps: 0,
-            speed_window_bytes: 0,
-            speed_window_start: Instant::now(),
+            speed: SpeedEwma::new(),
+            emit: EmitThrottle::new(),
         }
     }
 
@@ -95,22 +84,18 @@ impl Tracker {
         if self.bytes_done > self.total_bytes && self.total_bytes > 0 {
             self.total_bytes = self.bytes_done;
         }
+        self.speed.note_bytes(n, now);
+    }
 
-        self.speed_window_bytes = self.speed_window_bytes.saturating_add(n);
-        let window_ms = now.saturating_duration_since(self.speed_window_start).as_millis();
-        if window_ms >= SPEED_WINDOW_MS {
-            let instant_bps = (self.speed_window_bytes as f64 / window_ms as f64 * 1000.0) as u64;
-            if instant_bps > 0 {
-                self.last_bps = if self.last_bps == 0 {
-                    instant_bps
-                } else {
-                    (self.last_bps as f64 * 0.7 + instant_bps as f64 * 0.3) as u64
-                };
-                self.last_speed_str = fmt_speed(self.last_bps);
-            }
-            self.speed_window_bytes = 0;
-            self.speed_window_start = now;
-        }
+    /// Compatibility accessors for tests/callers (single source lives in SpeedEwma).
+    #[allow(dead_code)]
+    pub(crate) fn last_bps(&self) -> u64 {
+        self.speed.bps()
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn last_speed_str(&self) -> &str {
+        self.speed.speed_str()
     }
 
     /// Credit the remainder of a deferred large file.
@@ -133,20 +118,15 @@ impl Tracker {
     }
 
     fn maybe_emit(&mut self, name: String, pct: u32, now: Instant) -> Option<WarpProgress> {
-        if pct != self.last_emitted_pct
-            || now.saturating_duration_since(self.last_emit_time).as_millis()
-                >= EMIT_MIN_INTERVAL_MS
-        {
-            self.last_emitted_pct = pct;
-            self.last_emit_time = now;
+        if self.emit.should_emit(pct, now) {
             Some(WarpProgress {
                 percentage: pct,
                 current_file: name,
-                speed: self.last_speed_str.clone(),
+                speed: self.speed.speed_str().to_string(),
                 files_done: self.files_seen,
                 files_total: self.files_total_scan,
                 indeterminate: self.indeterminate,
-                bytes_per_sec: self.last_bps,
+                bytes_per_sec: self.speed.bps(),
                 bytes_done: self.bytes_done,
                 total_bytes: self.total_bytes,
                 active_workers: 0, // coordinator stamps real values before emitting
@@ -226,8 +206,10 @@ impl Tracker {
             }
 
             RoboLine::Speed(bps) => {
-                if self.last_speed_str.is_empty() {
-                    self.last_speed_str = fmt_speed(*bps);
+                if self.speed.speed_str().is_empty() {
+                    // Seed EWMA display from robocopy's own Bytes/sec (first-second bootstrap).
+                    self.speed.last_bps = *bps;
+                    self.speed.last_speed_str = fmt_speed(*bps);
                 }
                 None
             }
@@ -322,7 +304,6 @@ pub(crate) fn shard_args_with_filter(
         "/BYTES".to_string(),
         "/NJH".to_string(),
         "/NJS".to_string(),
-        "/256".to_string(),
         "/XJ".to_string(), // exclude junctions (matches walk_dir symlink skip)
         "/XJD".to_string(),
         "/COPY:DAT".to_string(),
@@ -330,20 +311,14 @@ pub(crate) fn shard_args_with_filter(
     if root_only {
         args.push("/LEV:1".to_string());
     }
-    if let Some(f) = filter {
-        for pat in f.split([';', ',', ' ']) {
-            let t = pat.trim();
-            if t.is_empty() || t.len() > 100 || t.contains("..") || t.contains('\\') {
-                continue;
-            }
-            if args.len() > 60 {
-                break;
-            }
-            args.push("/XF".to_string());
-            args.push(t.to_string());
-            args.push("/XD".to_string());
-            args.push(t.to_string());
+    for t in crate::parse_filter(filter) {
+        if args.len() > 60 {
+            break;
         }
+        args.push("/XF".to_string());
+        args.push(t.clone());
+        args.push("/XD".to_string());
+        args.push(t);
     }
     args.push(format!("/MT:{mt}"));
     args
@@ -449,9 +424,8 @@ pub(crate) fn consume_stream<R: BufRead>(
                     }
                 }
             }
-            RoboLine::Percent(_) | RoboLine::Speed(_) => {
+            parsed @ (RoboLine::Percent(_) | RoboLine::Speed(_)) => {
                 if let Some(t) = tracker {
-                    let parsed = parse_line(&line);
                     let mut g = t.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(p) = g.ingest(&parsed, Instant::now()) {
                         drop(g);
@@ -569,8 +543,8 @@ mod tests {
         tr.ingest(&hdr(50_000_000), t(0)); // 50MB instantly -> ~huge bps after 400ms window closes
         let p = tr.ingest(&hdr(50_000_000), t(450));
         assert!(p.is_some());
-        assert!(!tr.last_speed_str.is_empty(), "speed string populated after window");
-        assert!(tr.last_bps > 0);
+        assert!(!tr.speed.speed_str().is_empty(), "speed string populated after window");
+        assert!(tr.speed.bps() > 0);
     }
 
     #[test]
@@ -603,19 +577,8 @@ mod tests {
         let plain = shard_args("C:\\s", "C:\\d", false, false, false, 8);
         assert_eq!(plain[0], "C:\\s");
         assert_eq!(plain[1], "C:\\d");
-        for f in [
-            "/E",
-            "/NP",
-            "/R:0",
-            "/W:0",
-            "/BYTES",
-            "/NJH",
-            "/NJS",
-            "/256",
-            "/XJ",
-            "/XJD",
-            "/COPY:DAT",
-        ] {
+        for f in ["/E", "/NP", "/R:0", "/W:0", "/BYTES", "/NJH", "/NJS", "/XJ", "/XJD", "/COPY:DAT"]
+        {
             assert!(plain.iter().any(|a| a == f), "missing {f}");
         }
         assert!(plain.iter().any(|a| a == "/MT:8"));

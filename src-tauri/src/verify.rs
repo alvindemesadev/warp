@@ -33,8 +33,21 @@ pub fn verify_transfer(source: &str, destination: &str) -> u32 {
     }
 }
 
+/// Phase 4 (honest verify): dispatch structural vs hash verification.
+/// "hash" runs SHA-256 content comparison; anything else runs the fast
+/// structural /L re-compare. Returns (mismatches, mode_used).
+pub fn verify_with_mode(source: &str, destination: &str, mode: &str) -> (u32, String) {
+    if mode.eq_ignore_ascii_case("hash") {
+        match verify_checksums_sha256(source, destination) {
+            Ok(n) => (n, "hash".to_string()),
+            Err(_) => (1, "hash".to_string()),
+        }
+    } else {
+        (verify_transfer(source, destination), "structural".to_string())
+    }
+}
+
 /// Compute SHA-256 hash of a file.
-#[allow(dead_code)]
 pub fn hash_file_sha256(path: &Path) -> Result<[u8; 32], std::io::Error> {
     let file = File::open(path)?;
     let mut reader = BufReader::with_capacity(64 * 1024, file);
@@ -56,28 +69,37 @@ pub fn hash_file_sha256(path: &Path) -> Result<[u8; 32], std::io::Error> {
 }
 
 /// Deep content verification: compares SHA-256 hashes of all matching files in source and destination.
-#[allow(dead_code)]
 pub fn verify_checksums_sha256(source: &str, destination: &str) -> Result<u32, String> {
-    let src_path = Path::new(source);
-    let dst_path = Path::new(destination);
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+
+    let src_long = crate::to_long_path(source);
+    let dst_long = crate::to_long_path(destination);
+    let src_path = Path::new(&src_long);
+    let dst_path = Path::new(&dst_long);
 
     if !src_path.exists() || !dst_path.exists() {
         return Ok(1);
     }
 
-    let mut mismatches = 0u32;
+    let mut pairs: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut early_mismatches = 0u32;
     let mut stack = vec![src_path.to_path_buf()];
 
     while let Some(current) = stack.pop() {
         let entries = match std::fs::read_dir(&current) {
             Ok(e) => e,
             Err(_) => {
-                mismatches += 1;
+                early_mismatches += 1;
                 continue;
             }
         };
 
         for entry in entries.flatten() {
+            let Ok(ft) = entry.file_type() else { continue };
+            if ft.is_symlink() {
+                continue;
+            }
             let path = entry.path();
             let relative = match path.strip_prefix(src_path) {
                 Ok(r) => r,
@@ -85,23 +107,43 @@ pub fn verify_checksums_sha256(source: &str, destination: &str) -> Result<u32, S
             };
             let dst_target = dst_path.join(relative);
 
-            if path.is_dir() {
+            if ft.is_dir() {
                 stack.push(path);
-            } else if path.is_file() {
+            } else if ft.is_file() {
                 if !dst_target.is_file() {
-                    mismatches += 1;
-                    continue;
-                }
-
-                let src_hash = hash_file_sha256(&path).map_err(|e| e.to_string())?;
-                let dst_hash = hash_file_sha256(&dst_target).map_err(|e| e.to_string())?;
-
-                if src_hash != dst_hash {
-                    mismatches += 1;
+                    early_mismatches += 1;
+                } else {
+                    pairs.push((path, dst_target));
                 }
             }
         }
     }
 
-    Ok(mismatches)
+    if pairs.is_empty() {
+        return Ok(early_mismatches);
+    }
+
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get().clamp(2, 4))
+        .unwrap_or(2)
+        .min(pairs.len());
+    let cursor = AtomicUsize::new(0);
+    let mismatches = AtomicU32::new(early_mismatches);
+
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                let idx = cursor.fetch_add(1, Ordering::Relaxed);
+                let Some((src_file, dst_file)) = pairs.get(idx) else { break };
+                match (hash_file_sha256(src_file), hash_file_sha256(dst_file)) {
+                    (Ok(a), Ok(b)) if a == b => {}
+                    _ => {
+                        mismatches.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            });
+        }
+    });
+
+    Ok(mismatches.load(Ordering::Relaxed))
 }

@@ -69,7 +69,7 @@ jobs:
         working-directory: src-tauri
 
       - name: npm audit (high)
-        run: npm audit --audit-level=high
+        run: npm audit --omit=dev --audit-level=high
 
       - name: Cargo audit
         run: |

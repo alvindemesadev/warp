@@ -5,7 +5,7 @@ title: "[Bug] "
 labels: bug
 ---
 
-**Version:** `v1.2.4` (see `src-tauri/tauri.conf.json:4`)
+**Version:** `v2.0.0` (see `src-tauri/tauri.conf.json:4`)
 **Windows:** 10/11 build
 **Steps:** 1. 2.
 

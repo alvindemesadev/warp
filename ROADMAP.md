@@ -1,9 +1,9 @@
 # Warp — Path to 10/10
 
-> **Version:** 1.2.4 → 2.0 Target  
+> **Version:** 2.0 (shipped)  
 > **Date:** 2026-08-30  
 > **Source audit:** codebase scan `2026-08-30` (6,368 LOC, 53 source files, `src-tauri/src/lib.rs:1`, `src/routes/+page.svelte:1`)  
-> **Verification baseline:** `npm run check` 0 errors / 5 CSS warnings, `npm test` 25/25 passed
+> **Verification baseline:** `npm run check` 0 errors / 0 warnings, `npm test` 69/69 passed (~91% lines), `npx playwright test` 14 passed, `cargo test --lib` 56 passed / 2 ignored
 
 This is the master plan to take every rated category from its current score to **10/10**. Each phase is a shippable slice. Work top-to-bottom; no phase rewrites the product, only hardens it.
 
@@ -28,7 +28,7 @@ This is the master plan to take every rated category from its current score to *
 |     | **Tech Stack Fit**       | 9.0     | 10                         | Phase 1+2              | —        |
 |     | **Overall**              | **8.3** | **10 — Windows-only v2.0** | —                      | —        |
 
-\* Portability 10 = **Windows excellence** — Mac/Linux deferred 2026-08-30 (would not be faster than `rsync`/`cp`, trait `backend.rs:1` stays as seam).
+\* Portability 10 = **Windows excellence** — Mac/Linux deferred 2026-08-30 (would not be faster than `rsync`/`cp`; the speculative backend trait was removed).
 
 ---
 

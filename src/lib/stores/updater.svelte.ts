@@ -9,7 +9,7 @@ export class UpdaterStore {
   showUpdateModal = $state(false);
   updateProgress = $state(0);
   toast = $state("");
-  APP_VERSION = $state("1.2.4");
+  APP_VERSION = $state("2.0.0");
   _pendingUpdate: Update | null = null;
   _toastTimer: ReturnType<typeof setTimeout> | undefined = undefined;
 

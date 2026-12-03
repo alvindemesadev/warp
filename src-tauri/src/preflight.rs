@@ -26,11 +26,16 @@ pub fn extract_drive(path: &str) -> String {
         .unwrap_or_default()
 }
 
+/// Format a drive letter (e.g. `"C:"` or `"C"`) as a Win32 volume root `"C:\"`.
+pub(crate) fn drive_root(drive: &str) -> String {
+    format!(r"{}:\", drive.trim_end_matches([':', '\\', '/']))
+}
+
 #[cfg(windows)]
 pub fn is_removable_drive(drive: &str) -> bool {
     use windows::core::PCWSTR;
     use windows::Win32::Storage::FileSystem::GetDriveTypeW;
-    let root = format!(r"{}\", drive.trim_end_matches(':'));
+    let root = drive_root(drive);
     let wide: Vec<u16> = root.encode_utf16().chain(std::iter::once(0)).collect();
     const DRIVE_REMOVABLE: u32 = 2;
     unsafe { GetDriveTypeW(PCWSTR(wide.as_ptr())) == DRIVE_REMOVABLE }
@@ -74,7 +79,7 @@ pub fn is_fat32_volume(path: &str) -> bool {
     if drive.is_empty() {
         return false;
     }
-    let root = format!(r"{}\", drive.trim_end_matches(':'));
+    let root = drive_root(&drive);
     let wide_root: Vec<u16> = root.encode_utf16().chain(std::iter::once(0)).collect();
     let mut fs_buf = [0u16; 32];
     unsafe {
@@ -123,7 +128,29 @@ pub fn free_bytes_available(_path: &str) -> Option<u64> {
 }
 
 pub fn health_mbps(dest: &str) -> Option<f64> {
+    use std::collections::HashMap;
     use std::io::Write;
+    use std::sync::{Mutex, OnceLock};
+
+    // Skip UNC network shares — network paths already cap workers in resolve_workers_for.
+    if dest.starts_with(r"\\") {
+        return None;
+    }
+
+    type HealthCache = Mutex<HashMap<String, (Instant, Option<f64>)>>;
+    static CACHE: OnceLock<HealthCache> = OnceLock::new();
+    const TTL: Duration = Duration::from_secs(60);
+    let key = extract_drive(dest).to_ascii_uppercase();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if !key.is_empty() {
+        let g = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, val)) = g.get(&key) {
+            if at.elapsed() < TTL {
+                return *val;
+            }
+        }
+    }
+
     let probe = std::path::Path::new(dest).join(".warp-health-probe");
     let start = Instant::now();
     let data = vec![0u8; 64 * 1024];
@@ -136,10 +163,16 @@ pub fn health_mbps(dest: &str) -> Option<f64> {
     })();
     let elapsed = start.elapsed().as_secs_f64();
     let _ = std::fs::remove_file(&probe);
-    if res.is_err() || elapsed <= 0.0 {
-        return None;
+    let mbps = if res.is_err() || elapsed <= 0.0 {
+        None
+    } else {
+        Some((64.0 * 1024.0) / elapsed / 1024.0 / 1024.0)
+    };
+    if !key.is_empty() {
+        let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
+        g.insert(key, (Instant::now(), mbps));
     }
-    Some((64.0 * 1024.0) / elapsed / 1024.0 / 1024.0)
+    mbps
 }
 
 /// Returns true if the given path is on a removable (USB) drive.
@@ -148,10 +181,7 @@ pub fn is_path_on_usb(path: &str) -> bool {
     if drive.is_empty() {
         return false;
     }
-    if is_removable_drive(&drive) {
-        return true;
-    }
-    matches!(drive.chars().next(), Some(c) if matches!(c, 'D'..='Z' | 'd'..='z'))
+    is_removable_drive(&drive)
 }
 
 /// Returns largest file size in `dir` (or 0 if none). Iterative, skips symlinks, caps early at >4GB for FAT32 preflight.
@@ -343,7 +373,7 @@ pub fn ensure_free_space(
             if d.is_empty() {
                 None
             } else {
-                free_bytes_available(&format!(r"{}\", d.trim_end_matches(':')))
+                free_bytes_available(&drive_root(&d))
             }
         })
     {
@@ -358,4 +388,22 @@ pub fn ensure_free_space(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drive_root_includes_colon_and_backslash() {
+        assert_eq!(drive_root("C:"), r"C:\");
+        assert_eq!(drive_root("C"), r"C:\");
+        assert_eq!(drive_root(r"D:\"), r"D:\");
+    }
+
+    #[test]
+    fn fixed_internal_drives_not_classified_as_usb_by_letter() {
+        // C: is always fixed; D: without removable hardware must not be forced true by letter.
+        assert!(!is_path_on_usb(r"C:\Users"));
+    }
 }

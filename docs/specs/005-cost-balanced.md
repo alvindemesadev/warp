@@ -1,7 +1,7 @@
 # 005 — Cost-Balanced Sharding (Bytes + File Count)
 
-**Status:** Implemented — 2026-08-31 (`shards.rs:19 FILE_OVERHEAD`, `shards.rs:52 partition_balanced` cost sort + file-chunk)  
-**Related:** `004-balanced-sharding.md`, `shards.rs:34 partition`, `shards.rs:52 partition_balanced`, `pool.rs:363`, `lib.rs:2115`
+**Status:** Implemented — 2026-08-31 (`shards.rs:19 FILE_OVERHEAD`, `shards.rs:73 partition_balanced` cost sort + file-chunk)  
+**Related:** `004-balanced-sharding.md`, `shards.rs:63 partition`, `shards.rs:73 partition_balanced`, `pool.rs:346`, `coordinator.rs:655`
 
 ## Motivation
 
@@ -26,7 +26,7 @@ Calibrate `FILE_OVERHEAD` via `cargo bench` `benches/scan.rs:3204`: compare `1×
 1. Collect top-level dirs + loose shard as `(bytes, files, cost)` using `dir_stats` + `list_children` (cached).
 2. Sort shards descending by `cost` (not `est_bytes`).
 3. Greedy bin-pack into `W = resolve_workers_for(...)` buckets: next shard → bucket with smallest `bucket_cost`.
-4. Result: `20` shards **not merged**, just reordered so large-cost shards start first → `queue` `lib.rs:2138` drains evenly. No extra `read_dir`.
+4. Result: `20` shards **not merged**, just reordered so large-cost shards start first → `queue` `coordinator.rs:655` drains evenly. No extra `read_dir`.
 
 ### Plan B — File-chunk by cost (conditional)
 
@@ -42,7 +42,7 @@ _Identify victim bucket/shard:_ the `max` shard.
 
 ### Execution
 
-- `Shard.chunk_files` already exists `shards.rs:29` + `run_file_chunk_shard` `lib.rs:1907` (direct `std::fs::copy` per file, respects `skip_conflict`, `pause/cancel`, `Tracker` ingest `size`). No change.
+- `Shard.chunk_files` already exists `shards.rs:29` + `run_file_chunk_shard` `coordinator.rs:285` (direct `std::fs::copy` per file, respects `skip_conflict`, `pause/cancel`, `Tracker` ingest `size`). No change.
 - `Tracker` progress still by `bytes` (user-visible), cost only for **scheduling**.
 - Long paths `to_long_path`, symlinks `/XJ`, filter `matches_filter` respected.
 

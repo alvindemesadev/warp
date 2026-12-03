@@ -1,6 +1,6 @@
 # Warp — High-Speed File Transfer: Technical Whitepaper
 
-**Version:** 1.2.4  
+**Version:** 2.0.0  
 **Author:** Alvin  
 **Date:** August 2026  
 **Repo:** https://github.com/alvindemesadev/warp  
@@ -10,9 +10,9 @@
 
 ## Abstract
 
-Warp is a minimal Windows desktop app that wraps the built-in `robocopy` engine in a modern Tauri + Rust + Svelte interface. It adds accurate byte-level progress, live speed/ETA, parallel sharded transfers, pause/resume, verify, throttling, and safe path handling — without reimplementing filesystem copying. This paper explains _how_ Warp works, _why_ those design choices were made, and where the limits are.
+Warp is a minimal Windows desktop app that wraps the built-in `robocopy` engine in a modern Tauri + Rust + Svelte interface. It adds accurate byte-level progress, live speed/ETA, parallel sharded transfers, pause/resume, verification (structural or SHA-256), throttling, and safe path handling — plus an optional native Win32 copy engine for unfiltered local jobs. This paper explains _how_ Warp works, _why_ those design choices were made, and where the limits are.
 
-> Tagline: _We split your folders into 8 lanes, so it copies in parallel. One lane would crawl, eight just flies._
+> Tagline: _We split your folders into lanes, so it copies in parallel. One lane would crawl, eight just flies._
 
 ---
 
@@ -23,55 +23,55 @@ Typical file copies on Windows (Explorer, `copy`/`xcopy`) lack:
 - true total-bytes progress (they count files, not bytes)
 - live throughput and ETA
 - safe pause/resume and cancel without orphans
-- multi-folder parallelism
-- structural verification
+- multi-lane parallelism
+- verification of what was actually copied
 
 Warp's goals:
 
 1. **Stay native and tiny.** <10 MB installer vs ~150 MB for Electron.
-2. **Reuse a battle-tested engine** instead of rewriting copy loops.
+2. **Reuse a battle-tested engine** instead of rewriting copy loops — while allowing a native fast path when it is provably safe.
 3. **Be honest** about progress, speed, and failures.
 4. **Be safe** — never recurse into itself, never silently delete, never orphan `robocopy`.
 
-Non-goals (v1.x): macOS/Linux support, hash-based verification, admin-elevated copies.
+Non-goals (v2.0): macOS/Linux support, admin-elevated copies, cloud-sync/scheduler features.
 
 ---
 
-## 2. Why Robocopy?
+## 2. Why Robocopy (and when not to use it)
 
 `robocopy` ships with every Windows since Vista. Properties Warp relies on:
 
-| Capability          | Flag used              | Why it matters                 |
-| ------------------- | ---------------------- | ------------------------------ |
-| List-only dry run   | `/L`                   | Scan pass without copying      |
-| Byte-accurate sizes | `/BYTES`               | Progress from bytes, not files |
-| Multi-threaded copy | `/MT:32` (or 4–8)      | Throughput                     |
-| Long paths          | `/256` + `\\?\` prefix | Bypass `MAX_PATH` 260          |
-| Junction exclusion  | `/XJ /XJD`             | Prevent symlink cycles         |
-| Inter-packet gap    | `/IPG:n`               | Bandwidth throttling           |
-| Restartable mode    | `/Z`                   | USB / large-file resilience    |
-| Mirror              | `/MIR`                 | Sync mode                      |
-| Skip existing       | `/XO /XN`              | Conflict = skip                |
+| Capability          | Flag used     | Why it matters                 |
+| ------------------- | ------------- | ------------------------------ |
+| List-only dry run   | `/L`          | Scan pass without copying      |
+| Byte-accurate sizes | `/BYTES`      | Progress from bytes, not files |
+| Multi-threaded copy | `/MT:4..32`   | Throughput                     |
+| Long paths          | `\\?\` prefix | Bypass `MAX_PATH` 260          |
+| Junction exclusion  | `/XJ /XJD`    | Prevent symlink cycles         |
+| Inter-packet gap    | `/IPG:n`      | Bandwidth throttling           |
+| Restartable mode    | `/Z`          | USB / large-file resilience    |
+| Mirror              | `/MIR`        | Sync extra-file deletion       |
+| Skip existing       | `/XO /XN`     | Conflict = skip                |
 
 `robocopy` has 20+ years of hardening for locked files, retries (`/R:3 /W:5`), and accurate exit codes (bitmask `0–16`).
 
-**Alternative considered:** custom Rust `std::fs::copy` loop — rejected. Would need to re-solve buffering, long paths, ACLs, retries, and would be slower to harden.
+**Where robocopy isn't enough:** for unfiltered, unthrottled, local jobs with >1 worker, Warp uses a native engine (`src-tauri/src/engine_native.rs:349`) based on `CopyFileExW` and — on ReFS — `FSCTL_DUPLICATE_EXTENTS_TO_FILE` block cloning (`src-tauri/src/engine_native.rs:75`). This avoids spawning multiple robocopy processes and gives finer progress granularity.
 
 ---
 
 ## 3. Why Tauri + Svelte + Rust?
 
-| Layer    | Choice                                     | Rationale                                       |
-| -------- | ------------------------------------------ | ----------------------------------------------- |
-| Shell    | Tauri 2 (`src-tauri/tauri.conf.json:4`)    | Native WebView2, <5 MB overhead, Rust IPC       |
-| Frontend | SvelteKit 2 + Svelte 5 (`package.json:29`) | Compiler, no VDOM, <50 KB JS                    |
-| Styling  | Custom CSS tokens `src/app.css`            | No framework, single theme source               |
-| Backend  | Rust 2021 (`Cargo.toml:6`)                 | Handles `Child` processes, parsing, FS walks    |
-| IPC      | `invoke` + `emit` events                   | `warp-progress`, `warp-error`, `warp-verifying` |
+| Layer    | Choice                                  | Rationale                                       |
+| -------- | --------------------------------------- | ----------------------------------------------- |
+| Shell    | Tauri 2 (`src-tauri/tauri.conf.json`)   | Native WebView2, <5 MB overhead, Rust IPC       |
+| Frontend | SvelteKit 2 + Svelte 5 (`package.json`) | Compiler, no VDOM, <50 KB JS                    |
+| Styling  | Custom CSS tokens (`src/app.css`)       | No framework, single theme source               |
+| Backend  | Rust 2021 (`src-tauri/Cargo.toml`)      | Child processes, parsing, FS walks, Win32 APIs  |
+| IPC      | `invoke` + `emit` events                | `warp-progress`, `warp-error`, `warp-verifying` |
 
-**Why not Electron?** `README.md:188` — Electron bundles Chromium (~150 MB). Warp is 4.7 MB setup / 6.3 MB MSI.
+**Why not Electron?** Electron bundles Chromium (~150 MB); Warp ships a ~5 MB NSIS installer.
 
-Frontend is a single page `src/routes/+page.svelte:1` — Svelte 5 runes (`$state`, `$derived`) drive progress, queue, presets, and modals.
+The frontend is a single page (`src/routes/+page.svelte:1`) that composes rune-class stores (`src/lib/stores/transfer.svelte.ts:1`) and typed IPC wrappers (`src/lib/services/warp.ts:1`). SSR is disabled.
 
 ---
 
@@ -79,21 +79,26 @@ Frontend is a single page `src/routes/+page.svelte:1` — Svelte 5 runes (`$stat
 
 ```
 ┌─────────────────────────────────────────────────────┐
-│  Svelte UI (+page.svelte) — drag-drop, pickers,     │
-│  ModePicker, OptionsPanel, ProgressCard, QueueList   │
-│  invoke("warp_file_op") ──►  Rust (lib.rs)          │
+│  Svelte UI (+page.svelte)                           │
+│  stores: transfer / ui / updater                    │
+│  services: warp / validation / keyboard / notify    │
+│  invoke("warp_file_op") ──►  Rust (lib.rs:134)      │
 │  listen("warp-progress" / "warp-error") ◄── emit    │
 └──────────────────────┬──────────────────────────────┘
-                       │ Tauri IPC
+                       │ Tauri IPC (spawn_blocking)
 ┌──────────────────────▼──────────────────────────────┐
-│  Rust backend (src-tauri/src/lib.rs)                │
-│  • TransferControl — child registry + pause/cancel  │
-│  • run_transfer — preflights → engine selection    │
-│  • warp_file_op_sync — sequential engine           │
-│  • transfer_parallel — parallel engine (pool.rs)   │
-│  • shards.rs — partitioner                         │
-│  • parse_line — locale-robust parser               │
-│  • verify_transfer — /L re-compare                 │
+│  coordinator.rs:47 — run_transfer                   │
+│  • preflight.rs — overlap / FAT32 / UNC / space      │
+│  • fs_walk.rs:46 — quick byte/file stats             │
+│  • shards.rs:79 — disjoint cost-balanced partition   │
+│  • engine selection (coordinator.rs:26)              │
+│      ├─ engine_native.rs:349 — CopyFileExW / ReFS    │
+│      ├─ transfer_parallel (coordinator.rs:655)       │
+│      └─ engine_seq.rs:67 — single robocopy           │
+│  • shared: pool.rs (Tracker), progress.rs, parser.rs │
+│  • control.rs:23 — child registry + pause/cancel     │
+│  • platform.rs:43 — JobObject kill-on-close          │
+│  • verify.rs:39 — structural / SHA-256               │
 └──────────────┬──────────────────┬───────────────────┘
                │ spawn            │ spawn N
         robocopy.exe (1)    robocopy.exe (N shards)
@@ -104,287 +109,189 @@ Frontend is a single page `src/routes/+page.svelte:1` — Svelte 5 runes (`$stat
 
 **Key invariants:**
 
-- All long-running work runs on `spawn_blocking` (`lib.rs:714`) — never blocks Tokio IPC.
-- Children are tracked in `TransferControl.children: Mutex<HashMap<u64, Child>>` (`lib.rs:25`) — cancel/close kills _all_.
-- Frontend and backend share types `WarpProgress` / `WarpSummary` (`lib.rs:90,111`) via serde `camelCase`.
+- All long-running work runs on `spawn_blocking` (`src-tauri/src/lib.rs:134`) — never blocks Tokio IPC.
+- Children are tracked in `TransferControl.children: Mutex<HashMap<u64, Child>>` (`src-tauri/src/control.rs:23`) — cancel/close kills _all_.
+- Frontend and backend share `WarpProgress`/`WarpSummary` (`src-tauri/src/types.rs:7`, `src-tauri/src/types.rs:28`) via serde `camelCase`, guarded by an inline snapshot test.
 
 ---
 
-## 5. Transfer Pipeline (Sequential Engine)
+## 5. Transfer Pipeline
 
-### 5.1 Preflights (both engines)
+### 5.1 Preflights
 
-Before any byte moves (`run_transfer` `lib.rs:872`):
+Before any byte moves, `run_transfer` (`src-tauri/src/coordinator.rs:47`) runs, in order:
 
-1. **Resolve effective destination** `resolve_effective_dest` (`lib.rs:732`) — `into` appends source basename unless dest already ends with it (prevents `Photos/Photos`).
-2. **Overlap guard** `check_overlap` (`lib.rs:761`) — blocks same-folder, dest-inside-source, source-inside-dest.
-3. **Network preflight** `check_network_dest` (`lib.rs:785`) — `\\server\share` reachability via `metadata`.
-4. **FAT32 preflight** `check_fat32_source` (`lib.rs:809`) — via `GetVolumeInformationW`; rejects >4 GiB file if dest is FAT32 (`max_file_size` `lib.rs:230` caps early).
-5. **Scan** `scan` (`lib.rs:633`) — `robocopy /L /E /BYTES /NJH /NJS /NP` → `(total_bytes, total_files)`. Parser counts only non-error `FileHeader` rows.
-6. **Free-space** `ensure_free_space` (`lib.rs:824`) — needs `total_bytes + 100 MB` via `GetDiskFreeSpaceExW` (`lib.rs:193`).
+1. **Resolve effective destination** `resolve_effective_dest` (`src-tauri/src/preflight.rs:189`) — `into` appends the source basename unless the destination already ends with it (prevents `Photos/Photos`).
+2. **Overlap guard** `check_overlap` (`src-tauri/src/preflight.rs:209`) — blocks the same folder, dest-inside-source, and source-inside-dest.
+3. **Network preflight** `check_network_dest` (`src-tauri/src/preflight.rs:276`) — bounded `\\server\share` reachability check.
+4. **FAT32 preflight** `check_fat32_source` (`src-tauri/src/preflight.rs:316`) — rejects a >4 GiB file when the destination is FAT32; `max_file_size` (`src-tauri/src/preflight.rs:158`) caps early.
+5. **Quick walk** `dir_stats` (`src-tauri/src/fs_walk.rs:46`) — byte/file counts double as metadata-cache warmup for partitioning.
+6. **Free space** `ensure_free_space` (`src-tauri/src/preflight.rs:331`) — needs `total_bytes + 100 MB`.
+7. **Health probe** `health_mbps` (`src-tauri/src/preflight.rs:125`) — a 64 KB write on the destination; on slow SD/SMR (<10 MB/s) Auto mode caps at 2 lanes and emits `warp-health-warning`.
 
-Empty or zero-byte-only jobs → `indeterminate = total_bytes == 0` (`lib.rs:957`) → UI pulses instead of %.
+Long paths are converted to `\\?\C:\...` / `\\?\UNC\...` by `to_long_path` (`src-tauri/src/preflight.rs:6`). Zero-byte-only jobs set `indeterminate = total_bytes == 0` (`src-tauri/src/engine_seq.rs:88`) and the UI pulses instead of showing a percentage.
 
-### 5.2 Spawn (Sequential)
+### 5.2 Engine selection
 
-Built in `warp_file_op_sync` (`lib.rs:944`):
+`should_attempt_parallel` (`src-tauri/src/coordinator.rs:26`) and `resolve_workers_for` (`src-tauri/src/pool.rs:346`) choose the engine:
+
+- **Throttle > 0** → sequential: `/IPG` caps are per-process, so parallel processes would multiply the cap.
+- **Requested 1 worker**, or <2 top-level dirs → sequential.
+- **Native** (`src-tauri/src/engine_native.rs:349`) when workers > 1, no filter, non-sync, unthrottled, local paths. Supports ReFS block cloning (`src-tauri/src/engine_native.rs:75`) and `CopyFileExW` with `FILE_FLAG_NO_BUFFERING` for very large files (`src-tauri/src/engine_native.rs:150`).
+- **Parallel robocopy** otherwise (`src-tauri/src/coordinator.rs:655`).
+- Auto policy: USB → 2, network → 3, local → `available_parallelism()/2` clamped to 2–6.
+
+### 5.3 Sequential engine
+
+`warp_file_op_sync` (`src-tauri/src/engine_seq.rs:67`) builds:
 
 ```
 args = [source, effective_dest, /E /NP /R:3 /W:5 /BYTES /NJH /NJS /256 /XJ /XJD /COPY:DAT]
      + mode:    /MOVE or /MIR or none
      + conflict skip: /XO /XN
+     + filter:  /XF /XD patterns
      + throttle / USB / large-file MT/Z logic
 ```
 
-`/MT` policy (`lib.rs:998`):
+Throttle math lives in `ipg_for_throttle` (`src-tauri/src/progress.rs:53`): `ipg = round(62.5 / MB/s)`. `robocopy_cmd` (`src-tauri/src/robocopy.rs:17`) sets `CREATE_NO_WINDOW` and pipes stdio.
 
-- `throttle >= 25 MB/s`: `/IPG:half` + `/MT:4` (NVMe-friendly cap)
-- `throttle < 25`: `/IPG:n` single-thread (precise)
-- USB (removable detection `is_removable_drive` `lib.rs:144` via `GetDriveTypeW`): `/MT:4 /Z`
-- `>1 GiB` on internal: `/MT:8 /Z`
-- default: `/MT:32`
+### 5.4 Progress tracking
 
-`CREATE_NO_WINDOW` (`lib.rs:15,281`) hides the console. Stdout/stderr piped.
+`overall_pct` (`src-tauri/src/progress.rs:19`) clamps `done/total` to 0..99. Robocopy stdout is streamed line-by-line and parsed by `parse_line` (`src-tauri/src/parser.rs:18`):
 
-### 5.3 Progress Tracking
+- `FileHeader` → one file; bytes credited immediately for small files.
+- Files ≥10 MB are **deferred** (`src-tauri/src/engine_seq.rs:210`): bytes come from `Percent` lines for smooth large-file progress, then finalized on the next line.
+- Speed uses `SpeedEwma` (`src-tauri/src/progress.rs:63`) over a 400 ms window (0.7 old / 0.3 new).
+- Emits are throttled by `EmitThrottle` (`src-tauri/src/progress.rs:118`): at most every 150 ms unless the percentage changes.
 
-Scan total drives the denominator: `overall_pct = done/total *100 clamped 0..99` (`lib.rs:447`).
+### 5.5 Parallel engine and sharding
 
-Streaming `BufReader::lines` (`lib.rs:1101`) parses each line:
+`partition_balanced_with_stats` (`src-tauri/src/shards.rs:79`) enforces **every file belongs to exactly one shard**. Cost = bytes + files × 64 KB. Loose files go into a `/LEV:1` shard; a dominant child (>40%, >64 MB or >500 files) is recursively split to depth 2 by `split_dir` (`src-tauri/src/shards.rs:215`). Coverage/disjointness is tested in `src-tauri/src/shards.rs:408`.
 
-- `FileHeader` (5-tab column, see §7) → one file. For `size >= 10 MB` transfers that aren't `Same`/error and not indeterminate, the file is **deferred** — bytes credited via `Percent` lines (§5.4) for smooth large-file progress (`lib.rs:1131,1084`).
-- Small files: `bytes_done += size` immediately; expanding `total_bytes` if drifted (`lib.rs:1157`) — files mutated between scan and copy.
-- Speed: EWMA over 400 ms window (`lib.rs:1163`): `bps = window_bytes / 0.4s`, smoothed `0.7*old + 0.3*new`, formatted `fmt_speed` (`lib.rs:452`) → `MB/s, KB/s`.
-- ETA: frontend (`+page.svelte:115`) `remaining / bytesPerSec`.
-- Throttle last emit: emit if `%` changed **or** `>=150 ms` elapsed (`lib.rs:1188`).
+`transfer_parallel` (`src-tauri/src/coordinator.rs:655`) runs a bounded worker pool. Shared `Tracker` (`src-tauri/src/pool.rs:31`) aggregates display progress; each shard has a `LocalCounters`/`ShardOutcome` pair (`src-tauri/src/pool.rs:230`) and the final summary is the sum of outcomes, not the live tracker. Failed shards (exit bit 8) are retried sequentially up to twice; `recovered_from_retry` (`src-tauri/src/pool.rs:375`) reports bytes/files recovered. `revert_bytes` undoes a failed shard's display bytes before retry.
 
-Sequential large-file deferral details (`lib.rs:1084,1134`): pending = `(size, before_bytes, name, last_percent)`; `Percent` lines credit `size * p/100`; regression ignored.
+**Sync two-phase:** for `mode == "sync"`, `collect_extra_files` (`src-tauri/src/coordinator.rs:516`) gathers destination-only files first. Phase 1 deletes them with the worker pool; only after that completes does Phase 2 copy the source with `/E` (no concurrent delete/copy within a shard). Any delete failure aborts the copy. Sync with <2 top-level directories falls back to the sequential `/MIR` engine.
 
-Emitter: `window.emit("warp-progress", WarpProgress{...})` (`lib.rs:1193`) — frontend throttles to 150 ms too.
+### 5.6 Pause and cancel
+
+`TransferControl` (`src-tauri/src/control.rs:23`) holds `cancelled`/`paused` atomics and a registry of child processes. `cancel_warp` (`src-tauri/src/lib.rs:98`) calls `kill_all`; `pause_warp` (`src-tauri/src/lib.rs:108`) sets a cooperative dispatch gate — in-flight folders finish, no threads are suspended. As a final safety net, `platform::assign_to_job` (`src-tauri/src/platform.rs:43`) puts children in a Windows JobObject with `KILL_ON_JOB_CLOSE`, and `RunEvent::Destroyed`/`Exit` handlers (`src-tauri/src/lib.rs:201`) kill remaining children.
 
 ---
 
-## 6. Parallel Engine
+## 6. Robocopy Parser — Locale Robustness
 
-### 6.1 When it runs
-
-Cheap gate `should_attempt_parallel` (`lib.rs:852`):
-
-- Hard **no** if `mode == "sync"` (`/MIR` concurrent deletes unsafe) or `throttle > 0` (`/IPG` per-process).
-- If `workers > 1` explicit: **yes** (bypasses size heuristics, still respects hard gates).
-- Else Auto: needs `>=400 files` **and** `>=256 MiB` **and** `>=2` top-level dirs (`shards::top_level_dir_count`).
-
-Cheaper wins: quick `dir_stats` walk (`lib.rs:901`) doubles as metadata-cache warmup for `shards::partition`.
-
-Hard gate re-checked inside `pool::resolve_workers_for` (`pool.rs:312`) with shard count.
-
-### 6.2 Partitioning (`shards.rs`)
-
-Invariant: **every file belongs to exactly one shard** — no overlapping source/dest.
-
-Algorithm `partition` (`shards.rs:34`) → `split_dir` (`shards.rs:48`):
-
-- `list_children` (`shards.rs:120`) skips symlinks, sorts by name.
-- Loose files at any level → one `root_only=true` shard with `/LEV:1` (`shards.rs:59`).
-- Each immediate child dir → one shard (`/E` recursive) **unless** dominant.
-- Dominant check `should_split` (`shards.rs:93`): `bytes >=512 MiB` **and** `bytes >=40%` of total **and** `>=2` subdirs → recursively `split_dir` at `depth+1` (max depth 2, `MAX_SPLIT_DEPTH`).
-- Destinations mirrored via `join_win` (`shards.rs:152`): `dest + "\" + child.name`.
-
-IDs reassigned `1..N` after recursion (`shards.rs:42`).
-
-Coverage/disjointness tested `shards.rs:223,267` — union equals full walk, no file in two shards.
-
-### 6.3 Worker Pool (`pool.rs`)
-
-`resolve_workers_for` (`pool.rs:312`) — correctness first:
-
-- `sync`/`throttle`/`<2` shards → 1
-- explicit `requested >1` → `min(requested,8)` (honored)
-- Auto: `usb → 2`, `network → 3`, `local → available_parallelism()/2 clamp 2..=6` (e.g., 8-core → 4).
-
-Thread budget: per-shard `/MT` drops to 4–8 (`pool::shard_args` `pool.rs:265`) so total stays ≈ `/MT:32` of sequential.
-
-`shard_args` (`pool.rs:265`): `[src,dst] + /MOVE? + /XO/XN? + /E /NP /R:3 /W:5 /BYTES /NJH/NJS /256 /XJ/XJD /COPY:DAT + /LEV:1? + /MT:mt`.
-
-Coordination (outline, `lib.rs:919` + `pool.rs`):
-
-1. Build `N` children via `robocopy_cmd` + `shard_args`.
-2. Bounded worker pool (semaphore) runs up to `W` children concurrently.
-3. Shared `Tracker` (`pool.rs:33`, `Mutex<Tracker>`) merges byte deltas with **same** EWMA/throttle math as sequential (single source of truth for speed/%, `pool.rs:85,154`).
-4. Coordinator stamps `active_workers / shards_done / shards_total` before emit.
-5. Per-shard `LocalCounters` (`pool.rs:230`) + `ShardOutcome` (`pool.rs:239`) saved — **final summary is sum of outcomes, not live tracker** (tracker is display-only).
-
-### 6.4 Aggregate Progress (Parallel)
-
-`Tracker::ingest` (`pool.rs:154`) mirrors sequential logic:
-
-- `FileHeader`: `files_seen++`, `transferred/skipped/failed`, `note_bytes` immediately (parallel **never defers** large files — concurrent large files would misattribute a single pending slot, comment `pool.rs:44`).
-- `Percent`/`Speed` ignored when `defer_large==false` (`pool.rs:189`).
-- `note_bytes` (`pool.rs:85`) drifts `total_bytes` upward if observed > scan.
-- `revert_bytes` (`pool.rs:222`) undoes a failed shard's bytes before retry.
-
-Emit throttle same `150 ms` / `%` change (`pool.rs:129`).
-
-### 6.5 Retry & Pause
-
-- **Retry** — failed shards collected by `exit_code & 8`; retried sequentially up to twice. `robocopy` skip logic means only missing files recopy. `retried_ok = prev_failed - new_failed` (`pool.rs:343`).
-- **Pause** — dispatch gate (`pause_warp` `lib.rs:432`): sets `TransferControl.paused`. Coordinator stops dispatching new shards; in-flight `/LEV:1` shards finish. Resume clears the flag unless cancelled (`lib.rs:434`). Granularity: folder-level, not mid-file (documented `README.md:272`).
-
----
-
-## 7. Robocopy Parser — Locale Robustness
-
-`parse_line` (`lib.rs:546`) is the most subtle code.
+`parse_line` (`src-tauri/src/parser.rs:18`) is the most subtle code.
 
 **Problem:** robocopy status words (`New File`, `Same`, `ERROR`) are localized, but columns are not.
 
-**Solution:** key off **tab-delimited column layout**, identical everywhere:
+**Solution:** key off tab-delimited column layout:
 
-- File rows: `["", status, "", size, path]` — 5+ columns (`raw.split('\t')` `lib.rs:615`, must split `raw` not `trimmed` to keep leading empty col).
-- Dir rows: 3 columns — skipped.
-- `*EXTRA` rows: `status` starts with `*` — skipped (`lib.rs:620`).
-- Size: `cols[3].parse::<u64>` — if parse fails, skip.
-- `is_same = status == "Same"` (case-insensitive), `is_error = status == "ERROR"` — best-effort; unrecognized → treated as **regular copy** (safe direction; progress never misses a file).
-- Error lines: locale-independent `"<dec> (0x<hex>)"` pair (`lib.rs:576`): scan whitespace tokens for `dec` + `(0x...)` hex; hints like `32 → file in use`, `5 → access denied`, `112 → disk full` (`lib.rs:591`). This catches errors even when `ERROR` word is translated.
-- Percent lines: `tok.ends_with('%')` (`lib.rs:564`) — before error/file checks.
-- Speed lines: `contains("bytes/sec")` (`lib.rs:553`) — best-effort, but live speed primarily from byte deltas so not critical.
+- File rows: 5+ columns; split the raw line (not trimmed) to preserve the leading empty column.
+- `*EXTRA` rows are skipped; directory rows (3 columns) are skipped.
+- Size is `cols[3].parse::<u64>()`; failures are skipped.
+- Errors are detected by the locale-independent `dec (0xHEX)` token pair, with hint mapping in `robocopy_exit_message` (`src-tauri/src/robocopy.rs:26`).
+- Percent lines end in `%`; speed lines contain `bytes/sec`.
 
-File name extracted via `basename` (`lib.rs:478`) for clean UI; full paths keep `\\?\` long-path form internally.
-
-Tests: `lib.rs` + `pool::tests` + `shards::tests` cover en_US and simulate non-English fallback.
+Unrecognized status words are treated as regular copies — the safe direction, since progress never misses a file. Proptest and non-English fixture tests are in `src-tauri/src/parser.rs:100`.
 
 ---
 
-## 8. Verify Pass
+## 7. Verify Pass
 
-Optional checkbox (`verify` bool `lib.rs:707`).
+Verification is selected in the UI as Off / Quick (structural) / Hash (SHA-256). `verify_with_mode` (`src-tauri/src/verify.rs:39`) dispatches:
 
-`verify_transfer` (`lib.rs:663`):
+- **Structural** (`verify_transfer`, `src-tauri/src/verify.rs:12`) — `robocopy /L` re-compare: existence + size + timestamp. If the parser misses a localized `Same`, exit code ≠ 0 forces at least one mismatch so verification never false-passes.
+- **Hash** (`verify_checksums_sha256`, `src-tauri/src/verify.rs:72`) — streams 1 MB chunks through `hash_file_sha256` (`src-tauri/src/verify.rs:51`) and compares digests for every matching source/destination pair.
 
-```
-robocopy source effective_dest /L /E /BYTES /NJH /NJS /NP → parse
-any FileHeader with !is_same && !is_error → mismatches++
-exit code 0 → 0 else max(mismatches,1)
-```
-
-- Structural check: existence + size + timestamp (what robocopy compares). **Not a hash.** Documented `README.md:256,269`.
-- Non-English safe: if parser misses a localized `Same`, `exit_code !=0` forces `mismatches.max(1)` so verify **never false-passes** (`lib.rs:688`).
+The chosen mode is surfaced in the result UI and summary.
 
 ---
 
-## 9. Cancel, Pause, and Lifecycle
+## 8. Frontend Details
 
-`TransferControl` (`lib.rs:25`):
+- **Drag & drop** — source/destination hit testing with `devicePixelRatio` scaling and a third-folder conflict modal.
+- **Browse** — `plugin-dialog` directory pickers in the transfer store.
+- **Overlap warning** — mirrors the Rust guard, including the effective destination for `into` mode (`src/lib/services/validation.ts:1`).
+- **Cross-drive move warning** — surfaced from `PathInfo.drive`.
+- **Appearance** — AA/AAA-tuned light/dark tokens and 100/110/115% interface scale.
+- **Recent transfers** — last five jobs persisted with zod validation.
+- **Notifications** — OS notification on completion, preference-gated.
+- **Updater** — minisign-verified in-app updates (`src/lib/stores/updater.svelte.ts:1`).
+- **Keyboard** — Enter to start, Esc to cancel/reset, Ctrl/Cmd+O to browse, zoom shortcuts (`src/lib/services/keyboard.ts:1`).
 
-- `children: Mutex<HashMap<u64, Child>>`, `cancelled/paused: AtomicBool`.
-- `kill_all` (`lib.rs:76`): `cancelled=true`, `drain`, `kill` + `wait` each.
-- Sequential registers `SEQ_CHILD_ID=1` (`lib.rs:18`), parallel registers per shard.
-
-Commands:
-
-- `cancel_warp` (`lib.rs:422`): clears `paused`, `kill_all`.
-- `pause_warp` (`lib.rs:432`): sets `paused` true; resume only if not cancelled.
-
-Window/app exit handlers also call `kill_all` — no orphan robocopy.
-
-Frontend `cancelTransfer` (`+page.svelte:242`) shows `Cancelling…` but leaves `isProcessing` until the killed `warp_file_op` resolves — prevents overlapping invocations (race comment `+page.svelte:224` + `+page.svelte:243`).
+A **multi-job queue** (`src/lib/stores/queue.svelte.ts`) holds saved transfer configurations in zod-validated storage. Jobs run sequentially through the same transfer store and finish with a combined summary; `ProgressCard` shows `Job N of M`. A **Compare** dry run (`engine_seq::compare`) shows what would be copied, skipped or deleted. **Portable mode** (`Warp.exe --portable`) disables self-update and keeps app-managed files in `%TEMP%`.
 
 ---
 
-## 10. Frontend Details
+## 9. Safety & Reliability
 
-- **Drag & drop** (`+page.svelte:128`, Tauri `dragDropEnabled` `tauri.conf.json:25`) — `over/drop` events; `PathCard` visuals; rejects files (`sourceInfo.isFile` guard `+page.svelte:396`).
-- **Browse** — `plugin-dialog` `open({directory:true})` (`+page.svelte:203`).
-- **Overlap warning** (`+page.svelte:382`) mirrors Rust guard, includes effective dest for `into` mode.
-- **Cross-drive move warning** (`+page.svelte:394`, `PathInfo.drive` `lib.rs:137`).
-- **Throttle** (`lib.rs:470`): `ipg = round(62.5 / MB/s)`, 64 KB blocks → `blocks/sec = MB/s *16`.
-- **Queue** (`+page.svelte:270,278`) — persist via `loadQueue/saveQueue`; `Run Queue` sequentializes `warp_file_op` calls; combined summary.
-- **Presets / Recent** — persisted 5 recent (`+page.svelte:318`), presets map by name.
-- **Notifications** — `plugin-notification` `notifyDone` (`+page.svelte:320`).
-- **Updater** (`+page.svelte:340, Updates`) — `plugin-updater` `check/downloadAndInstall`; `tauri.conf.json:59` pubkey + GitHub `latest.json` endpoint.
+| Guard                    | Where                                          | Effect                              |
+| ------------------------ | ---------------------------------------------- | ----------------------------------- |
+| Long paths               | `to_long_path` `src-tauri/src/preflight.rs:6`  | `\\?\C:\` or `\\?\UNC\` when needed |
+| Symlink cycles           | `/XJ /XJD` + Win32 walker skips reparse points | Never follow junctions              |
+| FAT32 4 GiB              | `is_fat32_volume` + `max_file_size`            | Block with pretty bytes             |
+| Disk full                | `free_bytes_available` + `ensure_free_space`   | Block with `need +100 MB` headroom  |
+| Network offline          | `check_network_dest`                           | Block with share path               |
+| Concurrent mirror delete | Sync two-phase (`collect_extra_files`)         | Deletes finish before copies start  |
+| Inaccurate throttle cap  | single-process gate                            | `/IPG` stays true                   |
+| Orphan children          | `TransferControl` + JobObject + exit hooks     | No surviving `robocopy`             |
+
+Logging (`src-tauri/src/logging.rs:12`) writes structured JSON events with SHA-256-hashed paths to `%TEMP%\warp.log`, rotating at 5 MB. Per-file errors stream to the UI via `warp-error` events.
 
 ---
 
-## 11. Safety & Reliability
+## 10. Testing
 
-| Guard                    | Where                                        | Effect                                |
-| ------------------------ | -------------------------------------------- | ------------------------------------- |
-| Long paths               | `to_long_path` `lib.rs:216`                  | `\\?\C:\` or `\\?\UNC\` if >240 chars |
-| Symlink cycles           | `walk_dir` + `split_dir` skip `is_symlink`   | Never follow junctions                |
-| Junction copy loops      | `/XJ /XJD`                                   | Robocopy skips them too               |
-| Fat32 4 GiB              | `is_fat32_volume` + `max_file_size`          | Block with pretty bytes               |
-| Disk full                | `free_bytes_available` `GetDiskFreeSpaceExW` | Block `need +100 MB` headroom         |
-| Network offline          | `check_network_dest`                         | Block with share path                 |
-| Concurrent mirror delete | hard gate single-process for `sync`          | No clobber                            |
-| Inaccurate throttle cap  | hard gate single-process for `throttle`      | `/IPG` stays true                     |
+- **Frontend:** Vitest (`npm test`) — 60 tests over formatting, storage versioning/corruption, validation, transfer helpers, store behavior, the three extracted services, and an IPC key snapshot. Coverage is ~90% lines; thresholds in `vitest.config.ts:1` are lines 70 / functions 60 / branches 70 / statements 70.
+- **Rust:** `cargo test --lib` — 54 tests (52 passing, 2 ignored perf smokes): parser proptest and non-English fixtures, tracker invariants, shard disjointness, worker policy, native copy, long paths, real-robocopy integration (`src-tauri/src/lib.rs:520`), and minisign verification (`src-tauri/src/lib.rs:452`).
+- **E2E:** 11 Playwright UI scenarios run with a mocked Tauri IPC shim (no `tauri-driver` needed), plus the a11y spec. Real filesystem behaviour is covered by the Rust `real_robocopy` tests.
 
-Logging: `log_event` (`lib.rs:261`) appends `[epoch] msg` to `%TEMP%\warp.log` for post-mortem.
+Run: `npm test` then `cargo test --lib --manifest-path src-tauri/Cargo.toml`.
 
-Error surfacing: `robocopy_exit_message` (`lib.rs:505`) decodes bitmask; per-file `warp-error` events stream to `errorLogs` → `ResultCards`.
+---
+
+## 11. Known Limitations (v2.0)
+
+- Windows only — `robocopy` and the native engine use Win32 APIs.
+- No admin elevation → protected locations such as `Program Files` fail.
+- OneDrive virtual files can copy as 0-byte placeholders; detection is a path heuristic.
+- Throttle is approximate (`/IPG`), and forces the sequential engine.
+- Pause is folder-granular: the active folder finishes before the gate applies.
+- Hash verification is opt-in and slower; structural verification is the default.
+- Non-English robocopy output: `Same`/`ERROR` classification is best-effort, but progress and verify stay correct via columns + exit code.
 
 ---
 
 ## 12. Updates & Distribution
 
-- **Unsigned installers** — NSIS `.exe` (4.7 MB) + MSI (6.3 MB) built `npm run build:win` (`scripts/build.js` finds `vcvars64`, picks `~/.tauri/warp.key`).
-- **Signer** — `~/.tauri/warp.key` (private) + `tauri.conf.json:61` pubkey (minisign). `.env` ignored — must be env var. CI secrets `TAURI_SIGNING_PRIVATE_KEY`.
-- **Artifacts** — `scripts/updater-manifest.js` → `latest.json`; release `scripts/release.js` bumps versions across both repos (`warp` + `warp-site`), rebuilds, syncs `docs/` + `public/`, tags, pushes.
-- **In-app** — `check` on launch + 4s (`+page.svelte:165`); `embedBootstrapper` WebView2 (`tauri.conf.json:51`) for offline-first installs.
+- **Installers** — NSIS `.exe` and MSI, built by `npm run build:win` (`scripts/build.js` finds `vcvars64.bat` and the updater signing key).
+- **Signing** — minisign keypair; the public key is in `src-tauri/tauri.conf.json`, checked against built artifacts by `src-tauri/src/lib.rs:452`.
+- **Artifacts** — `scripts/updater-manifest.js` generates `latest.json`; `scripts/release.js` bumps versions across both repos, rebuilds, syncs `docs/` and the site's `public/`, then commits/tags/pushes.
+- **In-app** — update check on launch and after a 4 s delay; WebView2 bootstrapper embedded for offline-first installs.
 
 ---
 
-## 13. Known Limitations (v1.2.2)
+## 13. Future Work
 
-_from `README.md:264` verbatim:_
-
-- Windows only (robocopy).
-- No admin elevation → `Program Files` fails.
-- OneDrive virtual files copy as 0-byte placeholders.
-- Verify is structural, not hash.
-- Throttle is approximate (`/IPG`, single-thread).
-- Pause is folder-granular (active folders finish).
-- Parallel off for Sync & throttled by design.
-- Non-English: `Same`/`ERROR` classification best-effort (progress/verify still correct via columns + exit code).
-- Log at `%TEMP%\warp.log`.
-
-Additional notes:
-
-- Drift between scan and copy (files created during copy) is auto-corrected by expanding `total_bytes`.
-
----
-
-## 14. Testing
-
-- **Rust unit tests** — `cargo test` in `lib.rs`, `pool.rs:404`, `shards.rs:166`: parser, `Tracker` EWMA/emit, `resolve_workers_for`, `shard_args`, `recovered_from_retry`, partition coverage/dominant split/empty/loose.
-- **FS isolation** — `tmp_root` `shards.rs:173` via `std::process::id()` + `remove_dir_all`.
-- **Frontend** — `vitest` (`npm test`).
-
-Run: `npm test` then `cargo test --manifest-path src-tauri/Cargo.toml` (or `npm run tauri dev`).
-
----
-
-## 15. Future Work
-
-- Hash-based verify option (SHA-256 streaming, opt-in for large sets).
-- Content-defined chunking for single huge-file parallelism (today only large-dir fan-out).
-- rsync backend stub for macOS/Linux (build-tagged).
-- Elevation prompt for protected destinations.
+- Content-defined chunking for single huge-file parallelism (today only directory fan-out).
 - Per-shard `/Z` resume across app restarts.
+- Raising coverage gates to the 95/90 roadmap targets.
 
 ---
 
-## 16. Acknowledgements
+## 14. Acknowledgements
 
 Tauri, Svelte, Robocopy, `windows` crate (`0.58`), `minisign-verify`.
 
 ## References
 
-- `src-tauri/src/lib.rs` — commands, parser, preflights, sequential engine
+- `docs/ARCHITECTURE.md` — component and file map
+- `src-tauri/src/coordinator.rs` — engine selection and orchestration
 - `src-tauri/src/pool.rs` — Tracker, worker policy, consume_stream
 - `src-tauri/src/shards.rs` — partitioner
-- `src/routes/+page.svelte` — UI, queue, updater
+- `src/routes/+page.svelte` — UI composition
 - `src-tauri/tauri.conf.json` — window, bundle, updater
-- `README.md` — user-facing feature table + architecture summary
+- `README.md` — user-facing feature table
 - `scripts/build.js`, `scripts/release.js`, `scripts/updater-manifest.js`
 
 ---

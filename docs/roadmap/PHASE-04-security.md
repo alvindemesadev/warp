@@ -44,7 +44,7 @@
   - Property test `ensure_free_space` (`preflight.rs:331`): mocked `free_bytes_available` returns 0..`u64::MAX`, assert never panics, correct `need = total+100MiB` (`preflight.rs:331`).
 
 - [ ] **OneDrive virtual file warning**
-  - `isSpecialPath` (`transfer.ts:44`) detects `onedrive` substring — promote to blocking modal if `GetFileAttributesW` shows `FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS` (cloud placeholder). Document in `README.md:265`.
+  - `isSpecialPath` (`transfer.ts`) detects `onedrive` substring — promote to blocking modal if `GetFileAttributesW` shows `FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS` (cloud placeholder). Document in `README.md`.
 
 ### 4.3 Logging & Privacy (1 day)
 

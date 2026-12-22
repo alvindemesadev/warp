@@ -61,7 +61,7 @@
   - `extensions.json`: `svelte.svelte-vscode`, `rust-lang.rust-analyzer`, `esbenp.prettier-vscode`, `dbaeumer.vscode-eslint`, `tamasfe.even-better-toml`.
   - `settings.json`: `editor.formatOnSave`, `rust-analyzer.check.command: clippy`.
 
-- [ ] **`README.md:403` badges**
+- [ ] **`README.md` badges**
   - Add CI badge (`ci.yml`), coverage badge (Codecov or `vitest coverage` artifact), `cargo test` badge.
 
 ---

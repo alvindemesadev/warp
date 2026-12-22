@@ -44,7 +44,7 @@ Current: 25 Vitest tests (format/storage/transfer) + Rust unit + real-robocopy `
   - Add: `localStorage` quota exceeded (`setItem` throws), `JSON.parse` with `__proto__` pollution, `loadQueue` with mixed valid/invalid (`storage.ts:112`), migration `v` field.
 
 - [ ] **New: `validation.test.ts`**
-  - Extract from `+page.svelte:382` `overlappingPath` + `transfer.ts:44` `isSpecialPath` + drive logic `preflight.rs:30`. Cases: `C:\a` vs `C:\a\Photos` with `folderMode=="into"`, case-insensitive, trailing slash.
+  - Extract from `+page.svelte:382` `overlappingPath` + `transfer.ts` `isSpecialPath` + drive logic `preflight.rs:30`. Cases: `C:\a` vs `C:\a\Photos` with `folderMode=="into"`, case-insensitive, trailing slash.
 
 - [ ] **New: `stores/*.test.ts`** (after Phase 2)
   - `transfer.svelte.test.ts`: `canStart` permutations (file source `lib.rs:59` `is_file`, overlapping, empty), `swapPaths` idempotence.

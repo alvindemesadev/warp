@@ -27,8 +27,8 @@ pub fn parse_filter(filter: Option<&str>) -> Vec<String> {
 pub fn scan(source: &str, destination: &str, mode: &str) -> (u64, u32) {
     let is_sync = mode == "sync";
     let mut args = vec![
-        source.to_string(),
-        destination.to_string(),
+        crate::preflight::to_long_path(source),
+        crate::preflight::to_long_path(destination),
         "/L".to_string(),
         "/E".to_string(),
         "/BYTES".to_string(),
@@ -242,6 +242,13 @@ pub fn warp_file_op_sync(
         }
     }
 
+    // For Move into an already-populated destination (e.g. merge mode), record
+    // the exact source relative paths before moving so Undo never moves
+    // unrelated pre-existing files out of the destination.
+    let dest_had_files = req.mode == "move" && crate::trash::dir_has_entries(&req.effective_dest);
+    let move_candidates =
+        if dest_had_files { crate::trash::collect_relative_files(&req.source) } else { vec![] };
+
     let mut child =
         robocopy_cmd().args(&args).spawn().map_err(|e| format!("Failed to start robocopy: {e}"))?;
 
@@ -309,7 +316,7 @@ pub fn warp_file_op_sync(
         error_message: String::new(),
         verified: false,
         verify_mismatches: 0,
-        workers_used: req.workers.unwrap_or(0).max(1) as u32,
+        workers_used: 1,
         retried_ok: 0,
         verify_mode: String::new(),
     };
@@ -344,7 +351,12 @@ pub fn warp_file_op_sync(
         ));
 
         if req.mode == "move" && summary.failed == 0 && !summary.cancelled {
-            crate::trash::log_trash(&req.mode, &req.source, &req.effective_dest, vec![]);
+            crate::trash::log_move_trash(
+                &req.source,
+                &req.effective_dest,
+                dest_had_files,
+                move_candidates,
+            );
             crate::remove_empty_dirs(std::path::Path::new(&req.source));
         }
         // Sync trash is logged before /MIR runs, with the backup attached.

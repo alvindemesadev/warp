@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Mode } from "$lib/types";
-  let { mode = $bindable("copy") }: { mode: Mode } = $props();
+  let { mode = $bindable("copy"), sourceIsFile = false }: { mode: Mode; sourceIsFile?: boolean } =
+    $props();
 
   const MODES: { id: Mode; label: string; desc: string; warning?: string }[] = [
     { id: "copy", label: "Copy", desc: "Duplicate files to destination" },
@@ -16,9 +17,11 @@
 
 <div class="mode-picker">
   {#each MODES as m}
+    {@const disabled = m.id === "sync" && sourceIsFile}
     <button
       onclick={() => (mode = m.id)}
-      title={m.warning ?? m.desc}
+      {disabled}
+      title={disabled ? "Sync applies to folders only" : (m.warning ?? m.desc)}
       class="mode-btn"
       class:mode-btn--active={mode === m.id}
       aria-pressed={mode === m.id}
@@ -60,19 +63,23 @@
     color: var(--text-secondary);
     transform: none;
   }
+  .mode-btn:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
   .mode-btn--active {
     background: var(--seg-active-bg);
     color: var(--text-primary);
     box-shadow: var(--seg-active-shadow);
   }
-  .mode-btn:not(.mode-btn--active):hover {
+  .mode-btn:not(.mode-btn--active):not(:disabled):hover {
     background: var(--seg-hover);
     color: var(--text-primary);
   }
   .mode-desc {
     text-align: center;
     font-size: 11px;
-    margin: -6px 0 0;
+    margin: 0 0 6px;
     color: var(--text-secondary);
     min-height: 14px;
   }

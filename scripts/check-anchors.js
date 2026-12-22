@@ -73,7 +73,7 @@ for (const rel of docs) {
       }
     }
     const lines = fs.readFileSync(full, "utf8").split("\n").length;
-    if (line < 1 || line > lines + 50) {
+    if (line < 1 || line > lines) {
       console.error(`✖ ${rel}: ${file}:${line} — line out of range (1..${lines})`);
       failed = true;
     }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { basename, fmtBytes, fmtDuration, fmtEta, fmtFiles, timeAgo } from "./format";
+import { basename, compactPath, fmtBytes, fmtDuration, fmtEta, fmtFiles, timeAgo } from "./format";
 
 describe("basename", () => {
   it("handles Windows and Unix separators", () => {
@@ -15,6 +15,24 @@ describe("basename", () => {
   it("handles long-path prefix", () => {
     expect(basename("\\\\?\\C:\\very\\long\\file.txt")).toBe("file.txt");
     expect(basename("\\\\?\\UNC\\server\\share\\a.txt")).toBe("a.txt");
+  });
+});
+
+describe("compactPath", () => {
+  it("leaves short paths unchanged", () => {
+    expect(compactPath("C:\\a\\b\\systems")).toBe("C:\\a\\b\\systems");
+  });
+
+  it("shortens long Windows paths in the middle while keeping root and leaf", () => {
+    const input = "C:\\Users\\Alvin\\Documents\\@@OJT\\ddadw\\systems";
+    expect(compactPath(input, 40)).toBe("C:\\Users\\Alvin\\...\\systems");
+    expect(compactPath(input, 25)).toBe("C:\\Users\\...\\systems");
+  });
+
+  it("handles UNC paths", () => {
+    expect(compactPath("\\\\nas\\media\\movies\\2026\\holiday\\project", 34)).toBe(
+      "\\\\nas\\media\\...\\project",
+    );
   });
 });
 

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ModalShell from "./ModalShell.svelte";
   import { basename, fmtBytes, fmtDuration, timeAgo } from "$lib/format";
   import type { RecentEntry } from "$lib/types";
   let {
@@ -14,8 +15,7 @@
   } = $props();
 </script>
 
-<div class="overlay" role="dialog" aria-modal="true" aria-label="Recent transfers" tabindex="-1">
-  <button type="button" aria-label="Dismiss" onclick={onClose} class="backdrop"></button>
+<ModalShell ariaLabel="Recent transfers" variant="popover" zIndex={100} onDismiss={onClose}>
   <div class="panel">
     <div class="head">
       <p class="head-title">Recent</p>
@@ -39,28 +39,14 @@
       {/each}
     {/if}
   </div>
-</div>
+</ModalShell>
 
 <style>
-  .overlay {
-    position: fixed;
-    inset: 0;
-    z-index: 100;
-  }
-  .backdrop {
-    position: fixed;
-    inset: 0;
-    border: none;
-    padding: 0;
-    margin: 0;
-    background: rgba(0, 0, 0, 0.4);
-    backdrop-filter: blur(4px);
-    cursor: default;
-  }
   .panel {
     position: fixed;
     top: 50px;
     right: 14px;
+    z-index: 101;
     width: 300px;
     background: var(--modal-bg);
     border: 1px solid var(--modal-border);

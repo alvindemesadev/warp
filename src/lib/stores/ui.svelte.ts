@@ -6,7 +6,6 @@ export class UiStore {
   dropConflict = $state(false);
   showRecent = $state(false);
   showQueue = $state(false);
-  showCompare = $state(false);
   showAppearance = $state(false);
   dragTarget = $state<"source" | "dest" | null>(null);
   isDragging = $state(false);
@@ -31,7 +30,6 @@ export class UiStore {
     this.dropConflict = false;
     this.showRecent = false;
     this.showQueue = false;
-    this.showCompare = false;
     this.showAppearance = false;
     this.dragTarget = null;
     this.isDragging = false;
@@ -42,12 +40,10 @@ export class UiStore {
     try {
       const t = localStorage.getItem("warp-theme") as "dark" | "light" | null;
       if (t === "dark" || t === "light") this.theme = t;
-      const s = parseFloat(localStorage.getItem("warp-scale") ?? "");
-      if (!Number.isNaN(s) && s >= 1.0 && s <= 1.15) this.scale = Math.round(s * 100) / 100;
-      else this.scale = 1.0;
-    } catch {
-      this.scale = 1.0;
-    }
+      // Interface size is permanently locked to Normal (1.0).
+      localStorage.removeItem("warp-scale");
+    } catch {}
+    this.scale = 1.0;
     this.applyThemeAndScale(resizeWin);
   }
 
@@ -59,33 +55,26 @@ export class UiStore {
     this.applyThemeAndScale(false);
   }
 
-  setScale(v: number) {
-    const clamped = Math.min(1.15, Math.max(1.0, Math.round(v * 100) / 100));
-    this.scale = clamped;
+  setScale(_v: number) {
+    this.scale = 1.0;
     try {
-      localStorage.setItem("warp-scale", String(clamped));
+      localStorage.removeItem("warp-scale");
     } catch {}
-    this.applyThemeAndScale(true);
+    this.applyThemeAndScale(false);
   }
 
   zoomIn() {
-    if (this.scale < 1.05) this.setScale(1.1);
-    else if (this.scale < 1.14) this.setScale(1.15);
+    this.setScale(1.0);
   }
 
   zoomOut() {
-    if (this.scale > 1.12) this.setScale(1.1);
-    else if (this.scale > 1.05) this.setScale(1.0);
+    this.setScale(1.0);
   }
 
   async resizeWindow() {
     try {
       const win = getCurrentWindow();
-      const baseWidth = 600;
-      const baseHeight = 820;
-      const w = Math.round(baseWidth * this.scale);
-      const h = Math.round(baseHeight * this.scale);
-      await win.setSize(new LogicalSize(w, h));
+      await win.setSize(new LogicalSize(600, 820));
     } catch {}
   }
 
@@ -93,11 +82,9 @@ export class UiStore {
     if (typeof document === "undefined") return;
     const root = document.documentElement;
     root.setAttribute("data-theme", this.theme);
-    root.setAttribute("data-scale", String(this.scale));
-    // Phase 7: single accessible mechanism — CSS var + root font-size (rem).
-    // Non-standard `zoom` removed (breaks Firefox/a11y text-spacing).
-    root.style.setProperty("--scale", String(this.scale));
-    root.style.fontSize = `calc(16px * ${this.scale})`;
+    root.setAttribute("data-scale", "1");
+    root.style.setProperty("--scale", "1");
+    root.style.fontSize = "16px";
     if (resizeWin) {
       void this.resizeWindow();
     }

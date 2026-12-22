@@ -69,25 +69,23 @@ describe("isCrossDriveMove", () => {
 });
 
 describe("canStartTransfer", () => {
-  it("requires both paths and not processing/file/overlap", () => {
+  it("allows single-file source, blocks file dest/missing/processing/overlap", () => {
     expect(canStartTransfer("a", "b", false, null, null, null)).toBe(true);
     expect(canStartTransfer("", "b", false, null, null, null)).toBe(false);
     expect(canStartTransfer("a", "", false, null, null, null)).toBe(false);
     expect(canStartTransfer("a", "b", true, null, null, null)).toBe(false);
-    expect(canStartTransfer("a", "b", false, info("C:", true), null, null)).toBe(false);
+    expect(canStartTransfer("a", "b", false, info("C:", true), null, null)).toBe(true);
     expect(canStartTransfer("a", "b", false, null, info("D:", true), null)).toBe(false);
     expect(canStartTransfer("a", "b", false, null, null, "overlap")).toBe(false);
   });
 });
 
 describe("getStartLabel", () => {
-  it("priority: overlap > missing > file > mode", () => {
+  it("priority: overlap > missing > dest-file > mode", () => {
     expect(getStartLabel("a", "b", null, null, "overlap!", "copy")).toBe("Copy Files");
-    expect(getStartLabel("", "b", null, null, null, "copy")).toBe("Drop folders");
-    expect(getStartLabel("a", "", null, null, null, "move")).toBe("Drop folders");
-    expect(getStartLabel("a", "b", info("C:", true), null, null, "copy")).toBe(
-      "Source must be a folder, not a file",
-    );
+    expect(getStartLabel("", "b", null, null, null, "copy")).toBe("Drop items");
+    expect(getStartLabel("a", "", null, null, null, "move")).toBe("Drop items");
+    expect(getStartLabel("a", "b", info("C:", true), null, null, "copy")).toBe("Copy Files");
     expect(getStartLabel("a", "b", null, info("D:", true), null, "copy")).toBe(
       "Destination must be a folder, not a file",
     );

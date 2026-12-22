@@ -33,7 +33,7 @@ describe("setNormalWindow", () => {
 
   it("restores a resizable window and applies the UI scale", async () => {
     await setNormalWindow(ui);
-    expect(api.win.setMinSize).toHaveBeenCalledWith({ width: 360, height: 180 });
+    expect(api.win.setMinSize).toHaveBeenCalledWith({ width: 420, height: 480 });
     expect(api.win.setResizable).toHaveBeenCalledWith(true);
     expect(ui.resizeWindow).toHaveBeenCalledOnce();
     expect(api.win.center).toHaveBeenCalledOnce();

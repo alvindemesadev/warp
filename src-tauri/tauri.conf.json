@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Warp",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "identifier": "com.alvin.warp",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -15,11 +15,12 @@
         "title": "Warp",
         "width": 600,
         "height": 820,
-        "minWidth": 360,
+        "minWidth": 380,
         "minHeight": 180,
         "maxWidth": 1050,
         "maxHeight": 1450,
         "center": true,
+        "visible": false,
         "decorations": false,
         "transparent": true,
         "dragDropEnabled": true,

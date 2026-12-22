@@ -26,13 +26,63 @@ pub fn extract_drive(path: &str) -> String {
         .unwrap_or_default()
 }
 
-/// Format a drive letter (e.g. `"C:"` or `"C"`) as a Win32 volume root `"C:\"`.
+/// Remove `\\?\` or `\\?\UNC\` long-path prefix back to standard Windows form.
+pub(crate) fn clean_long_prefix(p: &str) -> String {
+    if let Some(rest) = p.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = p.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        p.to_string()
+    }
+}
+
+/// If `path` is strictly inside `root` (respecting directory separator boundaries),
+/// returns its Windows relative path without leading backslashes.
+pub(crate) fn strip_relative_within(path: &str, root: &str) -> Option<String> {
+    let clean_path = clean_long_prefix(path).replace('/', "\\");
+    let clean_root = clean_long_prefix(root).replace('/', "\\");
+    let clean_root = clean_root.trim_end_matches('\\');
+    if clean_root.is_empty() {
+        return None;
+    }
+    let path_p = std::path::Path::new(&clean_path);
+    let root_p = std::path::Path::new(clean_root);
+    let mut p_comps = path_p.components();
+    for r_comp in root_p.components() {
+        let p_comp = p_comps.next()?;
+        if !p_comp
+            .as_os_str()
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&r_comp.as_os_str().to_string_lossy())
+        {
+            return None;
+        }
+    }
+    let rel: std::path::PathBuf = p_comps.collect();
+    let rel_str = rel.to_string_lossy().trim_start_matches('\\').to_string();
+    if rel_str.is_empty() {
+        None
+    } else {
+        Some(rel_str)
+    }
+}
+
+/// Format a drive letter (e.g. `"C:"` or `"C"`) as a Win32 volume root `"C:\"`,
+/// or a UNC share root (e.g. `\\server\share`) as `\\server\share\`.
 pub(crate) fn drive_root(drive: &str) -> String {
-    format!(r"{}:\", drive.trim_end_matches([':', '\\', '/']))
+    if drive.starts_with(r"\\") {
+        format!(r"{}\", drive.trim_end_matches(['\\', '/']))
+    } else {
+        format!(r"{}:\", drive.trim_end_matches([':', '\\', '/']))
+    }
 }
 
 #[cfg(windows)]
 pub fn is_removable_drive(drive: &str) -> bool {
+    if drive.starts_with(r"\\") {
+        return false;
+    }
     use windows::core::PCWSTR;
     use windows::Win32::Storage::FileSystem::GetDriveTypeW;
     let root = drive_root(drive);
@@ -76,7 +126,7 @@ pub fn is_fat32_volume(path: &str) -> bool {
     use windows::core::PCWSTR;
     use windows::Win32::Storage::FileSystem::GetVolumeInformationW;
     let drive = extract_drive(path);
-    if drive.is_empty() {
+    if drive.is_empty() || drive.starts_with(r"\\") {
         return false;
     }
     let root = drive_root(&drive);
@@ -132,7 +182,7 @@ pub fn health_mbps(dest: &str) -> Option<f64> {
     use std::io::Write;
     use std::sync::{Mutex, OnceLock};
 
-    // Skip UNC network shares — network paths already cap workers in resolve_workers_for.
+    // Skip UNC network shares — network paths already cap workers in choose_auto_workers.
     if dest.starts_with(r"\\") {
         return None;
     }
@@ -151,34 +201,276 @@ pub fn health_mbps(dest: &str) -> Option<f64> {
         }
     }
 
-    let probe = std::path::Path::new(dest).join(".warp-health-probe");
+    // Prefer %TEMP% when probing the same drive so we never write a probe file
+    // into the user's selected destination folder (e.g. watched/synced folders).
+    let temp_dir = std::env::temp_dir();
+    let temp_drive = extract_drive(&temp_dir.to_string_lossy()).to_ascii_uppercase();
+    let probe_dir = if !key.is_empty() && key == temp_drive {
+        temp_dir
+    } else {
+        std::path::PathBuf::from(dest)
+    };
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let probe = probe_dir.join(format!(".warp-health-probe-{}-{nonce}", std::process::id()));
+    struct ProbeGuard(std::path::PathBuf);
+    impl Drop for ProbeGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let _guard = ProbeGuard(probe.clone());
+
     let start = Instant::now();
     let data = vec![0u8; 64 * 1024];
     let res = (|| {
-        let mut f =
-            std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(&probe)?;
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&probe)?;
         f.write_all(&data)?;
         f.sync_all()?;
         Ok::<_, std::io::Error>(())
     })();
     let elapsed = start.elapsed().as_secs_f64();
-    let _ = std::fs::remove_file(&probe);
     let mbps = if res.is_err() || elapsed <= 0.0 {
         None
     } else {
         Some((64.0 * 1024.0) / elapsed / 1024.0 / 1024.0)
     };
-    if !key.is_empty() {
+    // Only cache successful probes so a single read-only subfolder doesn't poison
+    // the entire drive for 60 seconds.
+    if mbps.is_some() && !key.is_empty() {
         let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
         g.insert(key, (Instant::now(), mbps));
     }
     mbps
 }
 
+/// Hardware profile of a volume, queried once per drive letter via Win32 ioctls.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DriveProfile {
+    pub is_removable: bool,
+    /// `true` when the underlying storage bus is USB (`BusTypeUsb == 7`).
+    pub is_usb_bus: bool,
+    /// `Some(true)` if the device reports a seek penalty (rotational HDD),
+    /// `Some(false)` for SSD/NVMe/flash, `None` if unknown/unsupported.
+    pub is_hdd: Option<bool>,
+    /// Physical disk index from `IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS`
+    /// (only populated for single-extent volumes).
+    pub disk_number: Option<u32>,
+}
+
+#[cfg(windows)]
+fn query_drive_profile_uncached(drive: &str) -> DriveProfile {
+    use std::ffi::c_void;
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+    use windows::Win32::System::IO::DeviceIoControl;
+
+    const IOCTL_STORAGE_QUERY_PROPERTY: u32 = 0x002D_1400;
+    const IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS: u32 = 0x0056_0000;
+    const STORAGE_DEVICE_PROPERTY: u32 = 0;
+    const STORAGE_DEVICE_SEEK_PENALTY_PROPERTY: u32 = 7;
+    const PROPERTY_STANDARD_QUERY: u32 = 0;
+    const BUS_TYPE_USB: u32 = 7;
+
+    #[repr(C)]
+    struct StoragePropertyQuery {
+        property_id: u32,
+        query_type: u32,
+        additional_parameters: [u8; 1],
+    }
+
+    #[repr(C)]
+    struct DeviceSeekPenaltyDescriptor {
+        version: u32,
+        size: u32,
+        incurs_seek_penalty: u8,
+    }
+
+    struct HandleGuard(HANDLE);
+    impl Drop for HandleGuard {
+        fn drop(&mut self) {
+            // SAFETY: `self.0` is a valid open handle returned by `CreateFileW`
+            // and is closed exactly once when `HandleGuard` drops.
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+
+    let letter = drive.trim_end_matches([':', '\\', '/']);
+    let mut profile =
+        DriveProfile { is_removable: is_removable_drive(letter), ..DriveProfile::default() };
+    if letter.len() != 1 || !letter.chars().all(|c| c.is_ascii_alphabetic()) {
+        return profile;
+    }
+
+    // No trailing backslash: `\\.\C:` opens the volume device rather than root dir.
+    // `dwDesiredAccess = 0` allows non-admin callers to issue metadata ioctls.
+    let device_path = format!(r"\\.\{letter}:");
+    let wide: Vec<u16> = device_path.encode_utf16().chain(std::iter::once(0)).collect();
+    // SAFETY: `wide` is a valid null-terminated UTF-16 string and `0` access
+    // requests no read/write rights. Returned handle is checked and guarded.
+    let handle = unsafe {
+        CreateFileW(
+            PCWSTR(wide.as_ptr()),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            None,
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            None,
+        )
+    };
+    let Ok(handle) = handle else {
+        return profile;
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return profile;
+    }
+    let _guard = HandleGuard(handle);
+
+    // 1. Seek penalty (primary HDD vs SSD/NVMe signal).
+    let seek_query = StoragePropertyQuery {
+        property_id: STORAGE_DEVICE_SEEK_PENALTY_PROPERTY,
+        query_type: PROPERTY_STANDARD_QUERY,
+        additional_parameters: [0],
+    };
+    let mut seek_desc = DeviceSeekPenaltyDescriptor { version: 0, size: 0, incurs_seek_penalty: 0 };
+    let mut bytes_returned: u32 = 0;
+    // SAFETY: input/output buffers match `StoragePropertyQuery` and
+    // `DeviceSeekPenaltyDescriptor` sizes and remain valid for the call.
+    let seek_ok = unsafe {
+        DeviceIoControl(
+            handle,
+            IOCTL_STORAGE_QUERY_PROPERTY,
+            Some(&seek_query as *const _ as *const c_void),
+            std::mem::size_of::<StoragePropertyQuery>() as u32,
+            Some(&mut seek_desc as *mut _ as *mut c_void),
+            std::mem::size_of::<DeviceSeekPenaltyDescriptor>() as u32,
+            Some(&mut bytes_returned),
+            None,
+        )
+    };
+    if seek_ok.is_ok()
+        && bytes_returned >= std::mem::size_of::<DeviceSeekPenaltyDescriptor>() as u32
+    {
+        profile.is_hdd = Some(seek_desc.incurs_seek_penalty != 0);
+    }
+
+    // 2. Storage bus type (distinguishes external USB SSDs from internal drives).
+    let dev_query = StoragePropertyQuery {
+        property_id: STORAGE_DEVICE_PROPERTY,
+        query_type: PROPERTY_STANDARD_QUERY,
+        additional_parameters: [0],
+    };
+    let mut dev_buf = [0u8; 512];
+    bytes_returned = 0;
+    // SAFETY: `dev_query` and `dev_buf` are valid, aligned byte storage with
+    // exact byte lengths passed to `DeviceIoControl`.
+    let dev_ok = unsafe {
+        DeviceIoControl(
+            handle,
+            IOCTL_STORAGE_QUERY_PROPERTY,
+            Some(&dev_query as *const _ as *const c_void),
+            std::mem::size_of::<StoragePropertyQuery>() as u32,
+            Some(dev_buf.as_mut_ptr() as *mut c_void),
+            dev_buf.len() as u32,
+            Some(&mut bytes_returned),
+            None,
+        )
+    };
+    // STORAGE_DEVICE_DESCRIPTOR.BusType is a 4-byte enum at fixed offset 28.
+    if dev_ok.is_ok() && bytes_returned >= 32 {
+        let bus_type = u32::from_ne_bytes([dev_buf[28], dev_buf[29], dev_buf[30], dev_buf[31]]);
+        profile.is_usb_bus = bus_type == BUS_TYPE_USB;
+    }
+
+    // 3. Physical disk number (catches two partitions on the same physical disk).
+    let mut ext_buf = [0u8; 256];
+    bytes_returned = 0;
+    // SAFETY: `ext_buf` is valid writable storage with its exact byte length.
+    let ext_ok = unsafe {
+        DeviceIoControl(
+            handle,
+            IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS,
+            None,
+            0,
+            Some(ext_buf.as_mut_ptr() as *mut c_void),
+            ext_buf.len() as u32,
+            Some(&mut bytes_returned),
+            None,
+        )
+    };
+    // VOLUME_DISK_EXTENTS: NumberOfDiskExtents (u32 @ 0), padding (4),
+    // Extents[0].DiskNumber (u32 @ 8). Only record single-extent volumes.
+    if ext_ok.is_ok() && bytes_returned >= 12 {
+        let extent_count = u32::from_ne_bytes([ext_buf[0], ext_buf[1], ext_buf[2], ext_buf[3]]);
+        if extent_count == 1 {
+            let disk_num = u32::from_ne_bytes([ext_buf[8], ext_buf[9], ext_buf[10], ext_buf[11]]);
+            profile.disk_number = Some(disk_num);
+        }
+    }
+
+    profile
+}
+
+/// Returns the cached hardware profile for the volume containing `path`.
+/// UNC paths return `DriveProfile::default()` without touching `\\.\` ioctls.
+pub fn drive_profile(path: &str) -> DriveProfile {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+
+    let clean = clean_long_prefix(path);
+    if clean.starts_with(r"\\") {
+        return DriveProfile::default();
+    }
+    let drive = extract_drive(&clean).to_ascii_uppercase();
+    if drive.is_empty() || drive.starts_with(r"\\") {
+        return DriveProfile::default();
+    }
+
+    static CACHE: OnceLock<Mutex<HashMap<String, DriveProfile>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(p) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&drive).copied() {
+        return p;
+    }
+
+    #[cfg(windows)]
+    let profile = query_drive_profile_uncached(&drive);
+    #[cfg(not(windows))]
+    let profile = DriveProfile::default();
+
+    cache.lock().unwrap_or_else(|e| e.into_inner()).insert(drive, profile);
+    profile
+}
+
+/// Returns true when `src` and `dst` resolve to the same physical disk.
+/// Compares `DiskNumber` when both volumes report a single extent; otherwise
+/// falls back to case-insensitive drive-letter equality.
+pub fn same_physical_disk(src: &str, dst: &str) -> bool {
+    let src_clean = clean_long_prefix(src);
+    let dst_clean = clean_long_prefix(dst);
+    let src_p = drive_profile(&src_clean);
+    let dst_p = drive_profile(&dst_clean);
+    match (src_p.disk_number, dst_p.disk_number) {
+        (Some(a), Some(b)) => a == b,
+        _ => {
+            let a = extract_drive(&src_clean);
+            let b = extract_drive(&dst_clean);
+            !a.is_empty() && a.eq_ignore_ascii_case(&b)
+        }
+    }
+}
+
 /// Returns true if the given path is on a removable (USB) drive.
 pub fn is_path_on_usb(path: &str) -> bool {
     let drive = extract_drive(path);
-    if drive.is_empty() {
+    if drive.is_empty() || drive.starts_with(r"\\") {
         return false;
     }
     is_removable_drive(&drive)
@@ -342,17 +634,23 @@ pub fn check_network_dest(effective_dest: &str) -> Result<(), String> {
     }
 }
 
+/// FAT32 per-file limit preflight (4 GiB - 1) using a precomputed max file size.
+pub fn check_fat32_max_size(max: u64, effective_dest: &str) -> Result<(), String> {
+    if is_fat32_volume(effective_dest) && max > 4_294_967_295 {
+        crate::log_event(&format!("blocked: FAT32 limit max={}", max));
+        return Err(format!(
+            "Destination is FAT32 — cannot store files larger than 4 GB (found {}). Reformat the drive to NTFS or exFAT or choose another destination.",
+            crate::progress::fmt_bytes_pretty(max)
+        ));
+    }
+    Ok(())
+}
+
 /// FAT32 per-file limit preflight (4 GiB - 1).
+#[allow(dead_code)]
 pub fn check_fat32_source(source: &str, effective_dest: &str) -> Result<(), String> {
     if is_fat32_volume(effective_dest) {
-        let max = max_file_size(source);
-        if max > 4_294_967_295 {
-            crate::log_event(&format!("blocked: FAT32 limit max={}", max));
-            return Err(format!(
-                "Destination is FAT32 — cannot store files larger than 4 GB (found {}). Reformat the drive to NTFS or exFAT or choose another destination.",
-                crate::progress::fmt_bytes_pretty(max)
-            ));
-        }
+        return check_fat32_max_size(max_file_size(source), effective_dest);
     }
     Ok(())
 }
@@ -399,11 +697,37 @@ mod tests {
         assert_eq!(drive_root("C:"), r"C:\");
         assert_eq!(drive_root("C"), r"C:\");
         assert_eq!(drive_root(r"D:\"), r"D:\");
+        assert_eq!(drive_root(r"\\server\share"), r"\\server\share\");
+    }
+
+    #[test]
+    fn strip_relative_within_enforces_boundary() {
+        assert_eq!(
+            strip_relative_within(r"\\?\C:\foo\sub\a.txt", r"C:\foo").as_deref(),
+            Some(r"sub\a.txt")
+        );
+        assert_eq!(strip_relative_within(r"C:\foobar\a.txt", r"C:\foo"), None);
+        assert_eq!(strip_relative_within(r"C:\foo", r"C:\foo"), None);
+        assert_eq!(
+            strip_relative_within(r"\\?\UNC\srv\share\a\b.txt", r"\\srv\share").as_deref(),
+            Some(r"a\b.txt")
+        );
     }
 
     #[test]
     fn fixed_internal_drives_not_classified_as_usb_by_letter() {
         // C: is always fixed; D: without removable hardware must not be forced true by letter.
         assert!(!is_path_on_usb(r"C:\Users"));
+    }
+
+    #[test]
+    fn drive_profile_handles_system_and_unc_paths() {
+        let unc = drive_profile(r"\\server\share\folder");
+        assert_eq!(unc, DriveProfile::default());
+        assert!(!same_physical_disk(r"\\srv1\a", r"\\srv2\b"));
+
+        let c = drive_profile(r"C:\");
+        assert!(!c.is_removable);
+        assert!(same_physical_disk(r"C:\a", r"c:\b"));
     }
 }

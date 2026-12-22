@@ -1,4 +1,4 @@
-#![allow(dead_code, clippy::filter_next)]
+#![allow(clippy::filter_next)]
 // Parser — locale-robust robocopy output. Extracted from lib.rs for Phase 2.
 // Parity: this is the single source for `RoboLine` classification; `pool.rs` and `lib.rs` import from here.
 
@@ -28,18 +28,6 @@ pub fn parse_line(raw: &str) -> RoboLine {
             }
         }
         return RoboLine::Skip;
-    }
-
-    if t.contains('%') {
-        for tok in t.split_whitespace() {
-            if tok.ends_with('%') {
-                if let Ok(p) = tok.trim_end_matches('%').replace(',', "").parse::<f64>() {
-                    if (0.0..=100.0).contains(&p) {
-                        return RoboLine::Percent(p);
-                    }
-                }
-            }
-        }
     }
 
     {
@@ -91,6 +79,18 @@ pub fn parse_line(raw: &str) -> RoboLine {
         }
     }
 
+    if t.contains('%') {
+        for tok in t.split_whitespace() {
+            if tok.ends_with('%') {
+                if let Ok(p) = tok.trim_end_matches('%').replace(',', "").parse::<f64>() {
+                    if (0.0..=100.0).contains(&p) {
+                        return RoboLine::Percent(p);
+                    }
+                }
+            }
+        }
+    }
+
     RoboLine::Skip
 }
 
@@ -125,9 +125,22 @@ mod tests {
         #[test]
         fn prop_file_header_size_bounded(s in "\\t.*\t.*\t[0-9]+\\t.*") {
             let r = parse_line(&s);
-            if let RoboLine::FileHeader { size: _, .. } = r {
+            if let RoboLine::FileHeader { .. } = r {
                 // Verified valid u64 was parsed without panic
             }
+        }
+    }
+
+    #[test]
+    fn filename_with_percent_is_not_dropped_as_percent_line() {
+        let line = "\t    New File  \t\t       512\tC:\\src\\100% done.txt";
+        match parse_line(line) {
+            RoboLine::FileHeader { size, name, is_same, is_error } => {
+                assert!(!is_same && !is_error);
+                assert_eq!(size, 512);
+                assert_eq!(name, "100% done.txt");
+            }
+            _ => panic!("expected FileHeader for filename containing %"),
         }
     }
 

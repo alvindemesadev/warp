@@ -1,4 +1,4 @@
-# Warp Architecture — 2.0.0
+# Warp Architecture — 2.0.1
 
 > One-page view of `docs/WHITEPAPER.md` — mermaid + file map.
 
@@ -32,31 +32,31 @@ flowchart TD
 
 ## File map
 
-| Path                                | Role                                                                               |
-| ----------------------------------- | ---------------------------------------------------------------------------------- |
-| `src/routes/+page.svelte`           | Composition only; window/keyboard delegated to services                            |
-| `src/lib/stores/transfer.svelte.ts` | `TransferStore` job state; IPC via `services/warp`, notify via `services/notify`   |
-| `src/lib/stores/ui.svelte.ts`       | Theme/scale/modals; scaling via `--scale` + rem, no `zoom`                         |
-| `src/lib/services/window.ts`        | `setNormalWindow`                                                                  |
-| `src/lib/services/keyboard.ts`      | `createKeyHandler` shortcuts                                                       |
-| `src/lib/services/notify.ts`        | `notifyTransferDone` Tauri notifications                                           |
-| `src/lib/services/validation.ts`    | `getOverlappingPath` etc., pure                                                    |
-| `src/lib/services/warp.ts`          | `warpFileOp` (incl. `verifyMode`) / `listenWarp*`                                  |
-| `src-tauri/src/lib.rs`              | Thin (~230 lines): commands, `get_path_info`, `run()`                              |
-| `src-tauri/src/coordinator.rs`      | `run_transfer`, `transfer_parallel`, `run_shard`, two-phase sync                   |
-| `src-tauri/src/control.rs`          | `TransferControl` cooperative dispatch-gate pause (no SuspendThread)               |
-| `src-tauri/src/types.rs`            | `WarpProgress`/`WarpSummary` (+ `verifyMode`) / `PathMeta`                         |
-| `src-tauri/src/logging.rs`          | `hash_path`/`log_json` 5 MB rotate                                                 |
-| `src-tauri/src/robocopy.rs`         | `robocopy_cmd`, `robocopy_exit_message`, `basename`                                |
-| `src-tauri/src/fs_walk.rs`          | `walk_dir` (Win32 fast path + read_dir fallback), `dir_stats`, `remove_empty_dirs` |
-| `src-tauri/src/platform.rs`         | JobObject kill-on-close + Win32 seam (non-Windows stubs)                           |
-| `src-tauri/src/parser.rs`           | `parse_line` tab-column locale robust (single source)                              |
-| `src-tauri/src/progress.rs`         | `overall_pct`/`fmt_speed` + `SpeedEwma`/`EmitThrottle` single source               |
-| `src-tauri/src/pool.rs`             | `Tracker` (uses `SpeedEwma`), `resolve_workers_for`, `consume_stream`              |
-| `src-tauri/src/engine_seq.rs`       | Sequential robocopy pipeline (uses shared progress)                                |
-| `src-tauri/src/engine_native.rs`    | Native Win32 + ReFS block-clone                                                    |
-| `src-tauri/src/verify.rs`           | `verify_transfer` structural + `verify_with_mode` hash (SHA-256)                   |
-| `src-tauri/src/shards.rs`           | `partition` disjoint shards                                                        |
+| Path                                | Role                                                                                                                             |
+| ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `src/routes/+page.svelte`           | Composition only; window/keyboard delegated to services                                                                          |
+| `src/lib/stores/transfer.svelte.ts` | `TransferStore` job state; IPC via `services/warp`, notify via `services/notify`                                                 |
+| `src/lib/stores/ui.svelte.ts`       | Theme/scale/modals; scaling via `--scale` + rem, no `zoom`                                                                       |
+| `src/lib/services/window.ts`        | `setNormalWindow`                                                                                                                |
+| `src/lib/services/keyboard.ts`      | `createKeyHandler` shortcuts                                                                                                     |
+| `src/lib/services/notify.ts`        | `notifyTransferDone` Tauri notifications                                                                                         |
+| `src/lib/services/validation.ts`    | `getOverlappingPath` etc., pure                                                                                                  |
+| `src/lib/services/warp.ts`          | `warpFileOp` (incl. `verifyMode`) / `listenWarp*`                                                                                |
+| `src-tauri/src/lib.rs`              | Thin orchestrator (~230 lines) + unit/integration tests: commands, `get_path_info`, `run()`                                      |
+| `src-tauri/src/coordinator.rs`      | `run_transfer`, `transfer_parallel`, `run_shard`, two-phase sync; routes local non-USB/non-filtered copy/move to `engine_native` |
+| `src-tauri/src/control.rs`          | `TransferControl` cooperative dispatch-gate pause (no SuspendThread)                                                             |
+| `src-tauri/src/types.rs`            | `WarpProgress`/`WarpSummary` (+ `verifyMode`) / `PathMeta`                                                                       |
+| `src-tauri/src/logging.rs`          | `hash_path`/`log_json` 5 MB rotate                                                                                               |
+| `src-tauri/src/robocopy.rs`         | `robocopy_cmd`, `robocopy_exit_message`, `basename`                                                                              |
+| `src-tauri/src/fs_walk.rs`          | `walk_dir` (Win32 fast path + read_dir fallback), `dir_stats`, `remove_empty_dirs`                                               |
+| `src-tauri/src/platform.rs`         | JobObject kill-on-close + Win32 seam (non-Windows stubs)                                                                         |
+| `src-tauri/src/parser.rs`           | `parse_line` tab-column locale robust (single source)                                                                            |
+| `src-tauri/src/progress.rs`         | `overall_pct`/`fmt_speed` + `SpeedEwma`/`EmitThrottle` single source                                                             |
+| `src-tauri/src/pool.rs`             | `Tracker` (uses `SpeedEwma`), `resolve_workers_for`, `consume_stream`                                                            |
+| `src-tauri/src/engine_seq.rs`       | Sequential robocopy pipeline (uses shared progress)                                                                              |
+| `src-tauri/src/engine_native.rs`    | Native Win32 + ReFS block-clone                                                                                                  |
+| `src-tauri/src/verify.rs`           | `verify_transfer` structural + `verify_with_mode` hash (SHA-256)                                                                 |
+| `src-tauri/src/shards.rs`           | `partition` disjoint shards                                                                                                      |
 
 ## Invariants
 
@@ -64,7 +64,7 @@ flowchart TD
 - `shards::partition` disjoint + `progress::SpeedEwma` shared by seq/parallel
 - `check_overlap` canonicalizes to defeat `..\` and junctions
 - `warp.log` JSON hashed paths, 5 MB rotate (`logging.rs`)
-- Verify honest: `structural` (size+time) default, `hash` (SHA-256) opt-in, mode surfaced in UI
+- Verify is Off / On in the UI; On requests SHA-256 content verification.
 
 ```
 

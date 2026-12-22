@@ -44,87 +44,70 @@
   {/if}
 
   <!-- Source row -->
-  <div
-    data-drop="source"
-    role="button"
-    tabindex="0"
-    aria-label="Source folder drop zone"
-    aria-dropeffect={dragTarget === "source" ? "copy" : "none"}
-    class="row row--source"
-    class:row--drag={dragTarget === "source"}
-    onclick={onBrowseSource}
-    onkeydown={(e) => {
-      if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault();
-        onBrowseSource();
-      }
-    }}
-  >
-    <div
-      class="icon"
-      class:icon--source={!!sourcePath && !sourceInfo?.isFile}
-      class:icon--empty={!sourcePath}
+  <div data-drop="source" class="row row--source" class:row--drag={dragTarget === "source"}>
+    <button
+      type="button"
+      aria-label="Source path drop zone"
+      aria-dropeffect={dragTarget === "source" ? "copy" : "none"}
+      class="row-main row-trigger"
+      onclick={onBrowseSource}
     >
-      <svg width="17" height="17" viewBox="0 0 20 20" fill="none">
-        {#if sourcePath && !sourceInfo?.isFile}
-          <path
-            d="M2 6.5A2.5 2.5 0 014.5 4H8l1.5 2h6A2.5 2.5 0 0118 8.5v5A2.5 2.5 0 0115.5 16h-11A2.5 2.5 0 012 13.5V6.5Z"
-            fill="var(--accent)"
-          />
-        {:else if sourcePath && sourceInfo?.isFile}
-          <path
-            d="M5 3h7l4 4v10a1 1 0 01-1 1H5a1 1 0 01-1-1V4a1 1 0 011-1z"
-            stroke="var(--red)"
-            stroke-width="1.4"
-            fill="none"
-          />
+      <div class="icon" class:icon--source={!!sourcePath} class:icon--empty={!sourcePath}>
+        <svg width="17" height="17" viewBox="0 0 20 20" fill="none">
+          {#if sourcePath && sourceInfo?.isFile}
+            <path
+              d="M5 3h7l4 4v10a1 1 0 01-1 1H5a1 1 0 01-1-1V4a1 1 0 011-1z"
+              stroke="var(--accent)"
+              stroke-width="1.5"
+              fill="rgba(10,132,255,0.12)"
+            />
+          {:else if sourcePath}
+            <path
+              d="M2 6.5A2.5 2.5 0 014.5 4H8l1.5 2h6A2.5 2.5 0 0118 8.5v5A2.5 2.5 0 0115.5 16h-11A2.5 2.5 0 012 13.5V6.5Z"
+              fill="var(--accent)"
+            />
+          {:else}
+            <path
+              d="M2 6.5A2.5 2.5 0 014.5 4H8l1.5 2h6A2.5 2.5 0 0118 8.5v5A2.5 2.5 0 0115.5 16h-11A2.5 2.5 0 012 13.5V6.5Z"
+              stroke="var(--text-tertiary)"
+              stroke-width="1.4"
+              fill="none"
+            />
+          {/if}
+        </svg>
+      </div>
+      <div class="text">
+        <p class="label">Source</p>
+        {#if sourcePath}
+          <p class="path" title={sourcePath}>{basename(sourcePath)}</p>
+          <p class="meta">
+            {#if isScanning}<span class="pulse">Scanning…</span>
+            {:else if sourceInfo?.isFile}File · {fmtBytes(sourceInfo.bytes)}
+            {:else if sourceInfo}{fmtFiles(sourceInfo.files)} · {fmtBytes(sourceInfo.bytes)}
+            {:else}<span class="warn">⚠ Path not found or unreadable</span>{/if}
+          </p>
+          {#if sourceWarning}<p class="hint hint--warn">⚠ {sourceWarning}</p>{/if}
+          {#if sourceUsb}<p class="hint hint--warn">
+              ⚠ USB drive — reduced threads for optimal throughput
+            </p>{/if}
         {:else}
-          <path
-            d="M2 6.5A2.5 2.5 0 014.5 4H8l1.5 2h6A2.5 2.5 0 0118 8.5v5A2.5 2.5 0 0115.5 16h-11A2.5 2.5 0 012 13.5V6.5Z"
-            stroke="var(--text-tertiary)"
-            stroke-width="1.4"
-            fill="none"
-          />
+          <p class="placeholder">Drop or <span class="link">browse</span></p>
         {/if}
-      </svg>
-    </div>
-    <div class="text">
-      <p class="label">Source</p>
-      {#if sourcePath}
-        <p class="path" class:path--error={sourceInfo?.isFile} title={sourcePath}>
-          {basename(sourcePath)}
-        </p>
-        <p class="meta">
-          {#if isScanning}<span class="pulse">Scanning…</span>
-          {:else if sourceInfo?.isFile}<span class="error">Drop a folder, not a file</span>
-          {:else if sourceInfo}{fmtFiles(sourceInfo.files)} · {fmtBytes(sourceInfo.bytes)}
-          {:else}<span class="warn">⚠ Folder not found or unreadable</span>{/if}
-        </p>
-        {#if sourceWarning}<p class="hint hint--warn">⚠ {sourceWarning}</p>{/if}
-        {#if sourceUsb}<p class="hint hint--warn">
-            ⚠ USB drive — reduced threads for optimal throughput
-          </p>{/if}
-      {:else}
-        <p class="placeholder">Drop or <span class="link">browse</span></p>
-      {/if}
-    </div>
+      </div>
+    </button>
     {#if sourcePath}
-      <button
-        onclick={(e) => {
-          e.stopPropagation();
-          onClearSource();
-        }}
-        aria-label="Clear source"
-        class="clear"
-        ><svg width="9" height="9" viewBox="0 0 8 8" fill="none"
-          ><path
-            d="M1 1l6 6M7 1L1 7"
-            stroke="currentColor"
-            stroke-width="1.6"
-            stroke-linecap="round"
-          /></svg
-        ></button
-      >
+      <div class="row-actions">
+        <button type="button" onclick={onClearSource} aria-label="Clear source" class="clear"
+          ><svg width="9" height="9" viewBox="0 0 8 8" fill="none"
+            ><path
+              d="M1 1l6 6M7 1L1 7"
+              stroke="currentColor"
+              stroke-width="1.6"
+              stroke-linecap="round"
+            /></svg
+          ></button
+        >
+      </div>
     {/if}
   </div>
 
@@ -150,91 +133,80 @@
   </div>
 
   <!-- Dest row -->
-  <div
-    data-drop="dest"
-    role="button"
-    tabindex="0"
-    aria-label="Destination folder drop zone"
-    aria-dropeffect={dragTarget === "dest" ? "copy" : "none"}
-    class="row row--dest"
-    class:row--drag={dragTarget === "dest"}
-    onclick={onBrowseDest}
-    onkeydown={(e) => {
-      if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault();
-        onBrowseDest();
-      }
-    }}
-  >
-    <div
-      class="icon"
-      class:icon--dest={!!destPath && !destInfo?.isFile}
-      class:icon--error={!!destPath && destInfo?.isFile}
-      class:icon--empty={!destPath}
+  <div data-drop="dest" class="row row--dest" class:row--drag={dragTarget === "dest"}>
+    <button
+      type="button"
+      aria-label="Destination folder drop zone"
+      aria-dropeffect={dragTarget === "dest" ? "copy" : "none"}
+      class="row-main row-trigger"
+      onclick={onBrowseDest}
     >
-      <svg width="17" height="17" viewBox="0 0 20 20" fill="none">
-        {#if destPath && destInfo?.isFile}
-          <path
-            d="M5 3h7l4 4v10a1 1 0 01-1 1H5a1 1 0 01-1-1V4a1 1 0 011-1z"
-            stroke="var(--red)"
-            stroke-width="1.4"
-            fill="none"
-          />
-        {:else if destPath}
-          <path
-            d="M2 6.5A2.5 2.5 0 014.5 4H8l1.5 2h6A2.5 2.5 0 0118 8.5v5A2.5 2.5 0 0115.5 16h-11A2.5 2.5 0 012 13.5V6.5Z"
-            fill="var(--green)"
-          />
-        {:else}
-          <path
-            d="M2 6.5A2.5 2.5 0 014.5 4H8l1.5 2h6A2.5 2.5 0 0118 8.5v5A2.5 2.5 0 0115.5 16h-11A2.5 2.5 0 012 13.5V6.5Z"
-            stroke="var(--text-tertiary)"
-            stroke-width="1.4"
-            fill="none"
-          />
-        {/if}
-      </svg>
-    </div>
-    <div class="text">
-      <p class="label">Destination</p>
-      {#if destPath}
-        <p class="path" class:path--error={destInfo?.isFile} title={destPath}>
-          {basename(destPath)}
-        </p>
-        <p class="meta">
-          {#if isScanningDest}<span class="pulse">Scanning…</span>
-          {:else if destInfo?.isFile}<span class="error">Drop a folder, not a file</span>
-          {:else if destInfo && destInfo.files > 0}{fmtFiles(destInfo.files)} · {fmtBytes(
-              destInfo.bytes,
-            )} already here
-          {:else if destInfo}Empty folder
-          {:else}<span class="warn">⚠ Folder not found or unreadable</span>{/if}
-        </p>
-        {#if destWarning}<p class="hint hint--warn">⚠ {destWarning}</p>{/if}
-        {#if destUsb}<p class="hint hint--warn">
-            ⚠ USB drive — reduced threads for optimal throughput
-          </p>{/if}
-      {:else}
-        <p class="placeholder">Drop or <span class="link">browse</span></p>
-      {/if}
-    </div>
-    {#if destPath}
-      <button
-        onclick={(e) => {
-          e.stopPropagation();
-          onClearDest();
-        }}
-        aria-label="Clear destination"
-        class="clear"
-        ><svg width="9" height="9" viewBox="0 0 8 8" fill="none"
-          ><path
-            d="M1 1l6 6M7 1L1 7"
-            stroke="currentColor"
-            stroke-width="1.6"
-            stroke-linecap="round"
-          /></svg
-        ></button
+      <div
+        class="icon"
+        class:icon--dest={!!destPath && !destInfo?.isFile}
+        class:icon--error={!!destPath && destInfo?.isFile}
+        class:icon--empty={!destPath}
       >
+        <svg width="17" height="17" viewBox="0 0 20 20" fill="none">
+          {#if destPath && destInfo?.isFile}
+            <path
+              d="M5 3h7l4 4v10a1 1 0 01-1 1H5a1 1 0 01-1-1V4a1 1 0 011-1z"
+              stroke="var(--red)"
+              stroke-width="1.4"
+              fill="none"
+            />
+          {:else if destPath}
+            <path
+              d="M2 6.5A2.5 2.5 0 014.5 4H8l1.5 2h6A2.5 2.5 0 0118 8.5v5A2.5 2.5 0 0115.5 16h-11A2.5 2.5 0 012 13.5V6.5Z"
+              fill="var(--green)"
+            />
+          {:else}
+            <path
+              d="M2 6.5A2.5 2.5 0 014.5 4H8l1.5 2h6A2.5 2.5 0 0118 8.5v5A2.5 2.5 0 0115.5 16h-11A2.5 2.5 0 012 13.5V6.5Z"
+              stroke="var(--text-tertiary)"
+              stroke-width="1.4"
+              fill="none"
+            />
+          {/if}
+        </svg>
+      </div>
+      <div class="text">
+        <p class="label">Destination</p>
+        {#if destPath}
+          <p class="path" class:path--error={destInfo?.isFile} title={destPath}>
+            {basename(destPath)}
+          </p>
+          <p class="meta">
+            {#if isScanningDest}<span class="pulse">Scanning…</span>
+            {:else if destInfo?.isFile}<span class="error">Drop a folder, not a file</span>
+            {:else if destInfo && destInfo.files > 0}{fmtFiles(destInfo.files)} · {fmtBytes(
+                destInfo.bytes,
+              )} already here
+            {:else if destInfo}Empty folder
+            {:else}<span class="warn">⚠ Folder not found or unreadable</span>{/if}
+          </p>
+          {#if destWarning}<p class="hint hint--warn">⚠ {destWarning}</p>{/if}
+          {#if destUsb}<p class="hint hint--warn">
+              ⚠ USB drive — reduced threads for optimal throughput
+            </p>{/if}
+        {:else}
+          <p class="placeholder">Drop or <span class="link">browse</span></p>
+        {/if}
+      </div>
+    </button>
+    {#if destPath}
+      <div class="row-actions">
+        <button type="button" onclick={onClearDest} aria-label="Clear destination" class="clear"
+          ><svg width="9" height="9" viewBox="0 0 8 8" fill="none"
+            ><path
+              d="M1 1l6 6M7 1L1 7"
+              stroke="currentColor"
+              stroke-width="1.6"
+              stroke-linecap="round"
+            /></svg
+          ></button
+        >
+      </div>
     {/if}
   </div>
 </div>
@@ -274,15 +246,40 @@
   .row {
     display: flex;
     align-items: center;
-    gap: 12px;
-    padding: 13px 14px;
-    transition: background 0.15s;
+    gap: 6px;
+    padding: 0 12px 0 0;
+    min-height: 68px;
+    transition:
+      background 0.15s,
+      border-color 0.15s;
     width: 100%;
     text-align: left;
-    border: none;
-    cursor: pointer;
+    border: 1px solid transparent;
     background: transparent;
     font: inherit;
+  }
+  .row-main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 13px 6px 13px 14px;
+    border-radius: 12px;
+  }
+  .row-trigger {
+    background: transparent;
+    border: none;
+    text-align: left;
+    cursor: pointer;
+    font: inherit;
+    color: inherit;
+  }
+  .row-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
   }
   .row--source {
     border-bottom: 1px solid var(--glass-border);
@@ -292,7 +289,9 @@
     border-radius: 0 0 16px 16px;
   }
   .row--drag {
-    background: rgba(10, 132, 255, 0.08);
+    background: rgba(10, 132, 255, 0.1);
+    border-style: dashed;
+    border-color: var(--accent);
   }
   .icon {
     width: 34px;
@@ -377,8 +376,8 @@
     color: var(--orange);
   }
   .clear {
-    width: 22px;
-    height: 22px;
+    width: 24px;
+    height: 24px;
     border-radius: 50%;
     background: var(--seg-bg);
     color: var(--text-secondary);
@@ -419,7 +418,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    cursor: default;
+    cursor: pointer;
     transition:
       background 0.15s,
       border-color 0.15s,

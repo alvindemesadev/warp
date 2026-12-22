@@ -1,39 +1,36 @@
 <script lang="ts">
-  import { invoke } from "@tauri-apps/api/core";
   import { getCurrentWindow } from "@tauri-apps/api/window";
 
   let {
     recentCount = 0,
     isProcessing = false,
-    lastSummary = null,
     updateState = "idle",
     updateVersion = "",
+    hideActions = false,
+    compactLabel = "",
     onRecentToggle,
     onAppearanceToggle,
     onUpdateOpen,
+    onRequestCloseConfirm,
   }: {
-    recentCount: number;
-    isProcessing: boolean;
-    lastSummary: unknown;
-    updateState: string;
-    updateVersion: string;
-    onRecentToggle: () => void;
-    onAppearanceToggle: () => void;
-    onUpdateOpen: () => void;
+    recentCount?: number;
+    isProcessing?: boolean;
+    updateState?: string;
+    updateVersion?: string;
+    hideActions?: boolean;
+    compactLabel?: string;
+    onRecentToggle?: () => void;
+    onAppearanceToggle?: () => void;
+    onUpdateOpen?: () => void;
+    onRequestCloseConfirm: () => void;
   } = $props();
 
   const win = getCurrentWindow();
 
-  async function handleClose() {
+  function handleClose() {
     if (isProcessing) {
-      // Guard: orphan robocopy would keep running if window closed mid-transfer
-      const ok = window.confirm("Transfer in progress — close Warp and cancel the transfer?");
-      if (!ok) return;
-      // Kill the backend child process BEFORE the window goes away. The Rust
-      // side also kills on window destroy/app exit as a safety net.
-      try {
-        await invoke("cancel_warp");
-      } catch {}
+      onRequestCloseConfirm();
+      return;
     }
     try {
       win.close();
@@ -42,48 +39,42 @@
 </script>
 
 <div class="traffic-bar" data-tauri-drag-region>
-  <button
-    onclick={handleClose}
-    aria-label="Close"
-    class="traffic traffic--red"
-    onmouseenter={(e) =>
-      ((e.currentTarget.querySelector("span") as HTMLElement).style.opacity = "1")}
-    onmouseleave={(e) =>
-      ((e.currentTarget.querySelector("span") as HTMLElement).style.opacity = "0")}
+  <button onclick={handleClose} aria-label="Close" class="traffic traffic--red"
     ><span class="traffic-x">✕</span></button
   >
 
-  <button
-    onclick={() => win.minimize()}
-    aria-label="Minimize"
-    class="traffic traffic--yellow"
-    onmouseenter={(e) =>
-      ((e.currentTarget.querySelector("span") as HTMLElement).style.opacity = "1")}
-    onmouseleave={(e) =>
-      ((e.currentTarget.querySelector("span") as HTMLElement).style.opacity = "0")}
+  <button onclick={() => win.minimize()} aria-label="Minimize" class="traffic traffic--yellow"
     ><span class="traffic-min">−</span></button
   >
 
   <div class="traffic-actions">
-    {#if updateState === "available" && updateVersion}
-      <button
-        onclick={onUpdateOpen}
-        title={`Update available — Warp v${updateVersion} is ready to install`}
-        class="chip chip--update">⬆ UPDATE</button
-      >
-    {/if}
-    <button
-      onclick={onAppearanceToggle}
-      title="Appearance settings (Theme and Size)"
-      class="chip chip--appearance"
-      aria-label="Appearance settings"
-    >
-      APPEARANCE
-    </button>
-    {#if recentCount > 0 && !isProcessing && !lastSummary}
-      <button onclick={onRecentToggle} title="Recent transfers" class="chip chip--recent"
-        >RECENT</button
-      >
+    {#if hideActions}
+      {#if compactLabel}
+        <span class="compact-label" data-tauri-drag-region>{compactLabel}</span>
+      {/if}
+    {:else}
+      {#if updateState === "available" && updateVersion && onUpdateOpen}
+        <button
+          onclick={onUpdateOpen}
+          title={`Update available — Warp v${updateVersion} is ready to install`}
+          class="chip chip--update">⬆ UPDATE</button
+        >
+      {/if}
+      {#if onAppearanceToggle}
+        <button
+          onclick={onAppearanceToggle}
+          title="Appearance settings (Theme and Size)"
+          class="chip chip--appearance"
+          aria-label="Appearance settings"
+        >
+          APPEARANCE
+        </button>
+      {/if}
+      {#if recentCount > 0 && !isProcessing && onRecentToggle}
+        <button onclick={onRecentToggle} title="Recent transfers" class="chip chip--recent"
+          >RECENT</button
+        >
+      {/if}
     {/if}
   </div>
 </div>
@@ -129,6 +120,10 @@
   }
   .traffic:active {
     transform: scale(0.96);
+  }
+  .traffic:hover span,
+  .traffic:focus-visible span {
+    opacity: 1;
   }
   .traffic--red {
     background: #ff5f57;
@@ -195,5 +190,14 @@
   .chip--appearance:hover {
     background: var(--seg-hover);
     color: var(--text-primary);
+  }
+  .compact-label {
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    color: var(--text-secondary);
+    text-transform: uppercase;
+    user-select: none;
+    margin-top: -6px;
   }
 </style>

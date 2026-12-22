@@ -166,4 +166,37 @@ describe("loadRecent with mock storage", () => {
     ).not.toThrow();
     (globalThis as any).localStorage.setItem = orig;
   });
+
+  it("clears unknown version and non-array payloads", async () => {
+    const { loadRecent, loadQueue } = await import("./storage");
+    localStorage.setItem("warp-recent", JSON.stringify({ v: 99, data: [] }));
+    expect(loadRecent()).toEqual([]);
+    expect(localStorage.getItem("warp-recent")).toBeNull();
+    localStorage.setItem("warp-queue", JSON.stringify({ hello: "world" }));
+    expect(loadQueue()).toEqual([]);
+    expect(localStorage.getItem("warp-queue")).toBeNull();
+  });
+
+  it("saves and validates prefs and notify pref", async () => {
+    const { loadPrefs, savePrefs, getNotifyPref, setNotifyPref } = await import("./storage");
+    savePrefs({
+      mode: "sync",
+      conflict: "skip",
+      folderMode: "merge",
+      verify: true,
+      verifyMode: "hash",
+      workers: 4,
+      throttle: 25,
+      customSpeed: true,
+      customSpeedValue: 25,
+      filter: "*.tmp",
+    });
+    expect(loadPrefs().mode).toBe("sync");
+    expect(loadPrefs().verifyMode).toBe("hash");
+    localStorage.setItem("warp-prefs", "{bad");
+    expect(loadPrefs()).toEqual({});
+    expect(getNotifyPref()).toBe("ask");
+    setNotifyPref("never");
+    expect(getNotifyPref()).toBe("never");
+  });
 });

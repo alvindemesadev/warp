@@ -49,32 +49,24 @@ export function canStartTransfer(
   sourcePath: string,
   destPath: string,
   isProcessing: boolean,
-  sourceInfo: PathInfo | null,
+  _sourceInfo: PathInfo | null,
   destInfo: PathInfo | null,
   overlappingPath: string | null,
 ): boolean {
-  return (
-    !!sourcePath &&
-    !!destPath &&
-    !isProcessing &&
-    !sourceInfo?.isFile &&
-    !destInfo?.isFile &&
-    !overlappingPath
-  );
+  return !!sourcePath && !!destPath && !isProcessing && !destInfo?.isFile && !overlappingPath;
 }
 
 export function getStartLabel(
   sourcePath: string,
   destPath: string,
-  sourceInfo: PathInfo | null,
+  _sourceInfo: PathInfo | null,
   destInfo: PathInfo | null,
   overlappingPath: string | null,
   mode: Mode,
 ): string {
   const label = mode === "move" ? "Move" : mode === "sync" ? "Sync" : "Copy";
   if (overlappingPath) return `${label} Files`;
-  if (!sourcePath || !destPath) return "Drop folders";
-  if (sourceInfo?.isFile) return "Source must be a folder, not a file";
+  if (!sourcePath || !destPath) return "Drop items";
   if (destInfo?.isFile) return "Destination must be a folder, not a file";
   return `${label} Files`;
 }

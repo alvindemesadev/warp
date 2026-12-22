@@ -1,6 +1,7 @@
 # Warp — High-Speed File Transfer: Technical Whitepaper
 
-**Version:** 2.0.0  
+**Version:** 2.0.1
+
 **Author:** Alvin  
 **Date:** August 2026  
 **Repo:** https://github.com/alvindemesadev/warp  
@@ -139,7 +140,7 @@ Long paths are converted to `\\?\C:\...` / `\\?\UNC\...` by `to_long_path` (`src
 - **Requested 1 worker**, or <2 top-level dirs → sequential.
 - **Native** (`src-tauri/src/engine_native.rs:349`) when workers > 1, no filter, non-sync, unthrottled, local paths. Supports ReFS block cloning (`src-tauri/src/engine_native.rs:75`) and `CopyFileExW` with `FILE_FLAG_NO_BUFFERING` for very large files (`src-tauri/src/engine_native.rs:150`).
 - **Parallel robocopy** otherwise (`src-tauri/src/coordinator.rs:655`).
-- Auto policy: USB → 2, network → 3, local → `available_parallelism()/2` clamped to 2–6.
+- Automatic worker selection considers job size, storage characteristics, network paths, and drive health.
 
 ### 5.3 Sequential engine
 
@@ -198,7 +199,7 @@ Unrecognized status words are treated as regular copies — the safe direction, 
 
 ## 7. Verify Pass
 
-Verification is selected in the UI as Off / Quick (structural) / Hash (SHA-256). `verify_with_mode` (`src-tauri/src/verify.rs:39`) dispatches:
+The UI exposes Verify as Off / On. On requests SHA-256 verification; the backend also retains a structural mode for compatibility. `verify_with_mode` dispatches:
 
 - **Structural** (`verify_transfer`, `src-tauri/src/verify.rs:12`) — `robocopy /L` re-compare: existence + size + timestamp. If the parser misses a localized `Same`, exit code ≠ 0 forces at least one mismatch so verification never false-passes.
 - **Hash** (`verify_checksums_sha256`, `src-tauri/src/verify.rs:72`) — streams 1 MB chunks through `hash_file_sha256` (`src-tauri/src/verify.rs:51`) and compares digests for every matching source/destination pair.
@@ -219,7 +220,7 @@ The chosen mode is surfaced in the result UI and summary.
 - **Updater** — minisign-verified in-app updates (`src/lib/stores/updater.svelte.ts:1`).
 - **Keyboard** — Enter to start, Esc to cancel/reset, Ctrl/Cmd+O to browse, zoom shortcuts (`src/lib/services/keyboard.ts:1`).
 
-A **multi-job queue** (`src/lib/stores/queue.svelte.ts`) holds saved transfer configurations in zod-validated storage. Jobs run sequentially through the same transfer store and finish with a combined summary; `ProgressCard` shows `Job N of M`. A **Compare** dry run (`engine_seq::compare`) shows what would be copied, skipped or deleted. **Portable mode** (`Warp.exe --portable`) disables self-update and keeps app-managed files in `%TEMP%`.
+Installed builds register Explorer context-menu and Send To entries. Paste with Warp opens a compact transfer view; the regular application remains available separately. **Portable mode** (`Warp.exe --portable`) disables self-update and keeps app-managed files in `%TEMP%`.
 
 ---
 

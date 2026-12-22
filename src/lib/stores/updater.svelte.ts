@@ -9,7 +9,7 @@ export class UpdaterStore {
   showUpdateModal = $state(false);
   updateProgress = $state(0);
   toast = $state("");
-  APP_VERSION = $state("2.0.0");
+  APP_VERSION = $state("2.0.1");
   _pendingUpdate: Update | null = null;
   _toastTimer: ReturnType<typeof setTimeout> | undefined = undefined;
 
@@ -56,7 +56,7 @@ export class UpdaterStore {
     let downloaded = 0;
     let contentLength = 0;
     const dlStart = Date.now();
-    const MIN_DL_MS = 1600;
+    const MIN_DL_MS = 600;
     try {
       await this._pendingUpdate.downloadAndInstall((event) => {
         switch (event.event) {
@@ -65,8 +65,10 @@ export class UpdaterStore {
             break;
           case "Progress":
             downloaded += event.data.chunkLength;
-            if (contentLength > 0)
-              this.updateProgress = Math.min(100, Math.round((downloaded / contentLength) * 100));
+            if (contentLength > 0) {
+              const pct = Math.min(100, Math.round((downloaded / contentLength) * 100));
+              this.updateProgress = Math.max(this.updateProgress, pct);
+            }
             break;
           case "Finished":
             this.updateProgress = 100;
@@ -78,8 +80,6 @@ export class UpdaterStore {
       this.updateState = "installing";
       await new Promise((r) => setTimeout(r, 900));
     } catch {
-      const elapsed = Date.now() - dlStart;
-      if (elapsed < MIN_DL_MS) await new Promise((r) => setTimeout(r, MIN_DL_MS - elapsed));
       this.updateState = "idle";
       this.showToast("Update download failed — check your connection and try again");
     }

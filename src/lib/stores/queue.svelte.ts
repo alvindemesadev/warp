@@ -1,9 +1,11 @@
 /// <reference types="svelte" />
-// Queue store — sequential multi-job runs with zod-validated persistence.
+// Queue store — sequential multi-job runs with validated persistence.
 
 import { loadQueue, saveQueue } from "$lib/storage";
 import { emptyErrorSummary } from "$lib/transfer";
 import type { QueueJob, WarpSummary } from "$lib/types";
+
+export type QueueJobStatus = "pending" | "running" | "done" | "failed" | "cancelled";
 
 const MAX_QUEUE_JOBS = 50;
 
@@ -25,6 +27,7 @@ export class QueueStore {
   index = $state(0);
   total = $state(0);
   results = $state<WarpSummary[]>([]);
+  statuses = $state<Record<string, QueueJobStatus>>({});
 
   initFromStorage() {
     this.jobs = loadQueue();
@@ -58,6 +61,13 @@ export class QueueStore {
   clear() {
     if (this.isRunning) return;
     this.jobs = [];
+    this.statuses = {};
+    saveQueue(this.jobs);
+  }
+
+  removeCompleted() {
+    if (this.isRunning) return;
+    this.jobs = this.jobs.filter((j) => this.statuses[j.id] !== "done");
     saveQueue(this.jobs);
   }
 
@@ -68,10 +78,13 @@ export class QueueStore {
     this.index = 0;
     this.total = this.jobs.length;
     this.results = [];
+    this.statuses = {};
     const snapshot = [...this.jobs];
+    for (const j of snapshot) this.statuses[j.id] = "pending";
     try {
       for (const job of snapshot) {
         this.index += 1;
+        this.statuses[job.id] = "running";
         let summary: WarpSummary;
         try {
           summary = await exec(job);
@@ -79,10 +92,16 @@ export class QueueStore {
           summary = emptyErrorSummary(`Queue job failed: ${String(e)}`);
         }
         this.results.push(summary);
-        saveQueue(this.jobs.slice(this.index));
+        this.statuses[job.id] = summary.cancelled
+          ? "cancelled"
+          : summary.failed > 0 || summary.errorMessage
+            ? "failed"
+            : "done";
         if (summary.cancelled) break;
       }
-      this.jobs = this.jobs.slice(this.index);
+      // Keep failed, cancelled, and unrun jobs in the queue; auto-remove completed jobs.
+      this.jobs = this.jobs.filter((j) => this.statuses[j.id] !== "done");
+      saveQueue(this.jobs);
       return this.aggregate();
     } finally {
       this.isRunning = false;

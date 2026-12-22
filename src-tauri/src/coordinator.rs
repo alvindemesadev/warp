@@ -24,6 +24,7 @@ use tauri::Manager;
 /// Sync now uses two-phase parallel (delete *EXTRA in parallel -> then copy
 /// in parallel, strictly sequential — 8 delete -> 8 copy). Only throttle
 /// remains a hard single-process gate (IPG per-process).
+#[cfg(test)]
 pub(crate) fn should_attempt_parallel(
     requested: Option<u8>,
     throttle: u32,
@@ -70,53 +71,133 @@ pub(crate) fn run_transfer(
 
     preflight::check_overlap(&req.source, &req.effective_dest)?;
     preflight::check_network_dest(&req.effective_dest)?;
-    preflight::check_fat32_source(&req.source, &req.effective_dest)?;
 
-    let (quick_bytes, quick_files) = crate::fs_walk::dir_stats(&req.source);
-    let top_dirs = shards::top_level_dir_count(&req.source);
+    let src_meta = std::fs::metadata(to_long_path(&req.source))
+        .map_err(|e| format!("Source path error: {e}"))?;
+    if src_meta.is_file() {
+        preflight::check_fat32_max_size(src_meta.len(), &req.effective_dest)?;
+        // Instant same-volume rename for single-file Move when target doesn't exist.
+        if req.mode == "move" {
+            let target_file = std::path::Path::new(&req.destination)
+                .join(std::path::Path::new(&req.source).file_name().unwrap_or_default());
+            let target_str = target_file.to_string_lossy().to_string();
+            if let Some(summary) = try_instant_rename(&req.source, &target_str, src_meta.len(), 1) {
+                log_event(&format!(
+                    "instant single-file move completed in {} ms",
+                    summary.duration_ms
+                ));
+                control.reset_job();
+                return Ok(summary);
+            }
+        }
+        let summary = run_single_file_transfer(&window, &control, &req, src_meta.len())?;
+        control.reset_job();
+        return Ok(summary);
+    }
 
-    let is_network = req.source.starts_with(r"\\") || req.effective_dest.starts_with(r"\\");
-    let is_usb =
-        preflight::is_path_on_usb(&req.source) || preflight::is_path_on_usb(&req.effective_dest);
-
-    let mut engine_workers =
-        if should_attempt_parallel(req.workers, req.throttle, quick_files, quick_bytes, top_dirs) {
-            pool::resolve_workers_for(
-                req.workers.unwrap_or(0),
-                &req.mode,
-                req.throttle,
-                usize::MAX, // shard count unknown pre-partition; hard gates re-checked inside
-                quick_files,
-                quick_bytes,
-                is_usb,
-                is_network,
-            )
-        } else {
-            1
-        };
-
-    // Disk health: if dest is a slow SD/SMR (<10 MB/s) and Auto, cap at 2 lanes
-    if let Some(mbps) = preflight::health_mbps(&req.effective_dest) {
-        if mbps < 10.0 && req.workers.unwrap_or(0) == 0 && engine_workers > 2 {
-            log_json(
-                "info",
-                "slow_drive",
-                serde_json::json!({ "dst_hash": hash_path(&req.effective_dest), "mbps": mbps, "workers": 2 }),
-            );
-            let _ = window
-                .emit("warp-health-warning", serde_json::json!({ "slow": true, "mbps": mbps }));
-            engine_workers = 2;
+    // Instant same-volume folder rename for Move when no filter is set and the
+    // destination folder does not already exist. Turns a 180k-file Cut & Paste
+    // from minutes into milliseconds; falls through cleanly on any OS error.
+    if req.mode == "move" && req.filter.is_none() {
+        if let Some(summary) = try_instant_rename(&req.source, &req.effective_dest, 0, 1) {
+            log_event(&format!("instant folder move completed in {} ms", summary.duration_ms));
+            control.reset_job();
+            return Ok(summary);
         }
     }
 
-    let summary = if engine_workers > 1
+    let scan = crate::fs_walk::walk_dir_full(&req.source, None);
+    let quick_bytes = scan.bytes;
+    let quick_files = scan.files;
+    preflight::check_fat32_max_size(scan.max_file_size, &req.effective_dest)?;
+    let top_dirs = shards::top_level_dir_count(&req.source);
+
+    let is_network = req.source.starts_with(r"\\") || req.effective_dest.starts_with(r"\\");
+    let src_profile = preflight::drive_profile(&req.source);
+    let dst_profile = preflight::drive_profile(&req.effective_dest);
+    let is_removable = src_profile.is_removable || dst_profile.is_removable;
+    let is_usb_bus = src_profile.is_usb_bus || dst_profile.is_usb_bus;
+    let any_hdd = src_profile.is_hdd == Some(true) || dst_profile.is_hdd == Some(true);
+    let same_disk = !is_network && preflight::same_physical_disk(&req.source, &req.effective_dest);
+    let cpu_cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(8);
+
+    let mut worker_ctx = pool::WorkerContext {
+        total_files: quick_files,
+        total_bytes: quick_bytes,
+        throttle: req.throttle,
+        cpu_cores,
+        is_network,
+        is_removable,
+        is_usb_bus,
+        any_hdd,
+        same_disk,
+        slow_health: false,
+    };
+
+    let (mut engine_workers, mut worker_reason) = if req.workers == Some(1) {
+        (1, "explicit_single")
+    } else {
+        pool::choose_auto_workers_with_reason(&worker_ctx)
+    };
+
+    // Secondary slow-media cap: only probe and warn when health_mbps (<10 MB/s)
+    // would actually cap workers below the hardware/workload decision.
+    if req.workers.unwrap_or(0) == 0 && engine_workers > 2 {
+        if let Some(mbps) = preflight::health_mbps(&req.effective_dest) {
+            if mbps < 10.0 {
+                worker_ctx.slow_health = true;
+                let (capped, reason) = pool::choose_auto_workers_with_reason(&worker_ctx);
+                engine_workers = capped;
+                worker_reason = reason;
+                let target_drive = preflight::extract_drive(&req.effective_dest);
+                log_json(
+                    "info",
+                    "slow_drive",
+                    serde_json::json!({
+                        "dst_hash": hash_path(&req.effective_dest),
+                        "mbps": mbps,
+                        "workers": engine_workers
+                    }),
+                );
+                let _ = window.emit(
+                    "warp-health-warning",
+                    serde_json::json!({ "slow": true, "mbps": mbps, "target": target_drive }),
+                );
+            }
+        }
+    }
+
+    log_json(
+        "info",
+        "auto_workers",
+        serde_json::json!({
+            "workers": engine_workers,
+            "reason": worker_reason,
+            "files": quick_files,
+            "bytes": quick_bytes,
+            "cpu_cores": cpu_cores,
+            "is_network": is_network,
+            "is_removable": is_removable,
+            "is_usb_bus": is_usb_bus,
+            "any_hdd": any_hdd,
+            "same_disk": same_disk,
+            "top_dirs": top_dirs,
+        }),
+    );
+
+    // engine_native distributes flat file_pairs across threads and does not
+    // require top_dirs >= 2; robocopy shard mode still requires top_dirs >= 2.
+    let can_use_native = engine_workers > 1
         && req.filter.is_none()
         && req.mode != "sync"
         && req.throttle == 0
         && !is_network
-    {
+        && !is_removable
+        && !is_usb_bus;
+
+    let summary = if can_use_native {
         engine_native::warp_file_op_native(window, &control, &req, engine_workers, quick_bytes)?
-    } else if engine_workers > 1 {
+    } else if engine_workers > 1 && top_dirs >= 2 {
         transfer_parallel(window, &control, &req, engine_workers, quick_bytes, quick_files)?
     } else {
         engine_seq::warp_file_op_sync(window, &control, &req, quick_bytes, quick_files as u32)?
@@ -124,6 +205,209 @@ pub(crate) fn run_transfer(
 
     control.reset_job(); // leave flags clean for the next job
     Ok(summary)
+}
+
+/// Attempt an O(1) same-volume `std::fs::rename` for Move operations when the
+/// target path does not already exist. Returns `None` to fall back to the
+/// normal transfer engine on cross-volume paths, UNC paths, collisions, or errors.
+fn try_instant_rename(source: &str, target: &str, bytes: u64, files: u32) -> Option<WarpSummary> {
+    if source.starts_with(r"\\") || target.starts_with(r"\\") {
+        return None;
+    }
+    let src_drive = preflight::extract_drive(source);
+    let dst_drive = preflight::extract_drive(target);
+    if src_drive.is_empty() || !src_drive.eq_ignore_ascii_case(&dst_drive) {
+        return None;
+    }
+    let src_long = to_long_path(source);
+    let dst_long = to_long_path(target);
+    let dst_path = std::path::Path::new(&dst_long);
+    if dst_path.exists() {
+        return None;
+    }
+    if let Some(parent) = dst_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).ok()?;
+        }
+    }
+    let start = Instant::now();
+    std::fs::rename(&src_long, &dst_long).ok()?;
+    trash::log_move_trash(source, target, false, vec![]);
+    Some(WarpSummary {
+        total_files: files,
+        transferred: files,
+        skipped: 0,
+        failed: 0,
+        duration_ms: start.elapsed().as_millis() as u64,
+        bytes_transferred: bytes,
+        cancelled: false,
+        error_code: 1,
+        error_message: String::new(),
+        verified: false,
+        verify_mismatches: 0,
+        workers_used: 1,
+        retried_ok: 0,
+        verify_mode: String::new(),
+    })
+}
+
+/// Transfer a single source file into `req.destination` using robocopy's
+/// `<parent_dir> <dest_dir> <filename>` mode so sibling files stay untouched.
+fn run_single_file_transfer(
+    window: &Window,
+    control: &TransferControl,
+    req: &TransferRequest,
+    file_size: u64,
+) -> Result<WarpSummary, String> {
+    let start = Instant::now();
+    let src_path = std::path::Path::new(&req.source);
+    let parent = src_path
+        .parent()
+        .map(|p| p.to_string_lossy().to_string())
+        .ok_or_else(|| "Single file has no parent directory".to_string())?;
+    let file_name = src_path
+        .file_name()
+        .map(|f| f.to_string_lossy().to_string())
+        .ok_or_else(|| "Invalid source file name".to_string())?;
+
+    let dest_dir = req.destination.clone();
+    preflight::ensure_free_space(&dest_dir, &dest_dir, file_size)?;
+    let _ = std::fs::create_dir_all(to_long_path(&dest_dir));
+
+    let mut args = vec![
+        to_long_path(&parent),
+        to_long_path(&dest_dir),
+        file_name.clone(),
+        "/R:0".to_string(),
+        "/W:0".to_string(),
+        "/BYTES".to_string(),
+        "/NJH".to_string(),
+        "/NJS".to_string(),
+        "/NP".to_string(),
+    ];
+    let src_drive = preflight::extract_drive(&req.source);
+    let dst_drive = preflight::extract_drive(&dest_dir);
+    let cross_drive_move =
+        req.mode == "move" && (src_drive.is_empty() || !src_drive.eq_ignore_ascii_case(&dst_drive));
+
+    if req.mode == "move" && !cross_drive_move {
+        args.push("/MOV".to_string());
+    }
+    if req.conflict == "skip" {
+        args.push("/XC".to_string());
+        args.push("/XN".to_string());
+        args.push("/XO".to_string());
+    }
+    if req.throttle > 0 {
+        if let Some(ipg) = crate::progress::ipg_for_throttle(req.throttle) {
+            if ipg > 0 {
+                args.push(format!("/IPG:{ipg}"));
+            }
+        }
+    }
+
+    let _ = window.emit(
+        "warp-progress",
+        WarpProgress {
+            percentage: 10,
+            current_file: file_name.clone(),
+            speed: String::new(),
+            files_done: 0,
+            files_total: 1,
+            indeterminate: file_size == 0,
+            bytes_per_sec: 0,
+            bytes_done: 0,
+            total_bytes: file_size,
+            active_workers: 1,
+            shards_done: 0,
+            shards_total: 1,
+        },
+    );
+
+    let child = robocopy_cmd()
+        .args(&args)
+        .spawn()
+        .map_err(|e| format!("Failed to launch robocopy: {e}"))?;
+    control.register(crate::SEQ_CHILD_ID, child);
+    let child = control.take(crate::SEQ_CHILD_ID);
+    let (status, cancelled) = if let Some(mut c) = child {
+        let st = c.wait().map_err(|e| format!("Failed waiting for robocopy: {e}"))?;
+        (st.code().unwrap_or(-1), control.is_cancelled())
+    } else {
+        (-1, true)
+    };
+
+    let mut verify_mismatches = 0u32;
+    let mut verified = false;
+    let mut verify_mode_used = String::new();
+    if req.verify && !cancelled && status < 8 {
+        let _ = window.emit("warp-verifying", ());
+        let dst_file = std::path::Path::new(&to_long_path(&dest_dir)).join(&file_name);
+        if req.verify_mode.eq_ignore_ascii_case("hash") {
+            let src_long = to_long_path(&req.source);
+            let ok = matches!(
+                (
+                    verify::hash_file_sha256(std::path::Path::new(&src_long)),
+                    verify::hash_file_sha256(&dst_file),
+                ),
+                (Ok(a), Ok(b)) if a == b
+            );
+            verify_mismatches = if ok { 0 } else { 1 };
+            verify_mode_used = "hash".to_string();
+        } else {
+            let src_len = file_size;
+            let dst_len = std::fs::metadata(&dst_file).map(|m| m.len()).unwrap_or(u64::MAX);
+            verify_mismatches =
+                if dst_file.exists() && (req.mode == "move" || src_len == dst_len) { 0 } else { 1 };
+            verify_mode_used = "structural".to_string();
+        }
+        verified = true;
+    }
+
+    let ok = !cancelled && (0..8).contains(&status);
+    let mut failed = if !cancelled && status >= 8 { 1 } else { 0 };
+    let mut err_msg = if failed > 0 {
+        robocopy_exit_message(status).unwrap_or_else(|| format!("Robocopy exit code {status}"))
+    } else {
+        String::new()
+    };
+
+    // Two-phase cross-drive single-file move: delete source only after copy succeeded.
+    if ok && cross_drive_move && (status & 1 != 0) {
+        if let Err(e) = std::fs::remove_file(to_long_path(&req.source)) {
+            failed = 1;
+            err_msg = format!("Copied {file_name}, but failed to remove source: {e}");
+            let _ = window.emit("warp-error", err_msg.clone());
+        }
+    }
+
+    if failed > 0 {
+        let _ = window.emit("warp-failed-file", req.source.clone());
+    }
+
+    if ok && failed == 0 && req.mode == "move" && (status & 1 != 0) {
+        trash::log_move_trash(&parent, &dest_dir, true, vec![file_name.clone()]);
+    }
+
+    let transferred = if ok && (status & 1 != 0) { 1 } else { 0 };
+    let skipped = if ok && transferred == 0 { 1 } else { 0 };
+
+    Ok(WarpSummary {
+        total_files: 1,
+        transferred,
+        skipped,
+        failed,
+        duration_ms: start.elapsed().as_millis() as u64,
+        bytes_transferred: if transferred == 1 { file_size } else { 0 },
+        cancelled,
+        error_code: status,
+        error_message: err_msg,
+        verified,
+        verify_mismatches,
+        workers_used: 1,
+        retried_ok: 0,
+        verify_mode: verify_mode_used,
+    })
 }
 
 // — Parallel engine -----------------------------------------------------------
@@ -366,8 +650,8 @@ fn run_file_chunk_shard(
     }
     args.extend([
         "/NP".to_string(),
-        "/R:3".to_string(),
-        "/W:5".to_string(),
+        "/R:0".to_string(),
+        "/W:0".to_string(),
         "/BYTES".to_string(),
         "/NJH".to_string(),
         "/NJS".to_string(),
@@ -417,17 +701,6 @@ fn matches_filter(name: &str, lower_patterns: &[String]) -> bool {
     false
 }
 
-pub(crate) fn clean_long_prefix(p: &str) -> String {
-    let mut s = p.to_string();
-    if s.starts_with(r"\\?\") {
-        s = s[4..].to_string();
-        if s.starts_with(r"UNC\") {
-            s = format!(r"\\{}", &s[4..]);
-        }
-    }
-    s
-}
-
 pub(crate) fn collect_extra_files(
     source: &str,
     effective_dest: &str,
@@ -439,7 +712,6 @@ pub(crate) fn collect_extra_files(
         return Vec::new();
     }
     let src_root = std::path::Path::new(source);
-    let dest_clean = effective_dest.trim_end_matches('\\').to_lowercase();
     let mut out = Vec::new();
     let mut stack = vec![std::path::PathBuf::from(to_long_path(effective_dest))];
     while let Some(current) = stack.pop() {
@@ -453,26 +725,16 @@ pub(crate) fn collect_extra_files(
                 continue;
             }
             let path = entry.path();
-            let path_str = clean_long_prefix(&path.to_string_lossy());
             let name = entry.file_name().to_string_lossy().to_string();
             if !patterns.is_empty() && matches_filter(&name, &patterns) {
                 continue;
             }
             if ft.is_file() {
-                let rel_str = if path_str.to_lowercase().starts_with(&dest_clean) {
-                    path_str[effective_dest.trim_end_matches('\\').len()..]
-                        .trim_start_matches('\\')
-                        .to_string()
-                } else {
-                    // Fallback to Path strip_prefix
-                    match path.strip_prefix(std::path::Path::new(effective_dest)) {
-                        Ok(r) => r.to_string_lossy().to_string(),
-                        Err(_) => continue,
-                    }
-                };
-                if rel_str.is_empty() {
+                let Some(rel_str) =
+                    preflight::strip_relative_within(&path.to_string_lossy(), effective_dest)
+                else {
                     continue;
-                }
+                };
                 let src_counterpart = src_root.join(&rel_str);
                 let src_long = to_long_path(&src_counterpart.to_string_lossy());
                 if std::fs::metadata(&src_long).is_err() {
@@ -495,7 +757,6 @@ fn cleanup_extra_empty_dirs_dfs(
     dir: &std::path::Path,
     src_root: &std::path::Path,
     effective_dest: &str,
-    dest_root_clean: &str,
     lower_patterns: &[String],
     removed: &mut u32,
 ) {
@@ -506,33 +767,17 @@ fn cleanup_extra_empty_dirs_dfs(
             continue;
         }
         let sub = entry.path();
-        cleanup_extra_empty_dirs_dfs(
-            &sub,
-            src_root,
-            effective_dest,
-            dest_root_clean,
-            lower_patterns,
-            removed,
-        );
+        cleanup_extra_empty_dirs_dfs(&sub, src_root, effective_dest, lower_patterns, removed);
 
         let name = entry.file_name().to_string_lossy().to_string();
         if !lower_patterns.is_empty() && matches_filter(&name, lower_patterns) {
             continue;
         }
-        let dir_str_clean = clean_long_prefix(&sub.to_string_lossy());
-        let rel_str = if dir_str_clean.to_lowercase().starts_with(dest_root_clean) {
-            dir_str_clean[effective_dest.trim_end_matches('\\').len()..]
-                .trim_start_matches('\\')
-                .to_string()
-        } else {
-            match sub.strip_prefix(std::path::Path::new(effective_dest)) {
-                Ok(r) => r.to_string_lossy().to_string(),
-                Err(_) => continue,
-            }
-        };
-        if rel_str.is_empty() {
+        let Some(rel_str) =
+            preflight::strip_relative_within(&sub.to_string_lossy(), effective_dest)
+        else {
             continue;
-        }
+        };
         let src_long = to_long_path(&src_root.join(&rel_str).to_string_lossy());
         if std::fs::metadata(&src_long).is_ok() {
             continue;
@@ -554,14 +799,12 @@ pub(crate) fn cleanup_extra_empty_dirs(
     }
     let lower_patterns: Vec<String> =
         parse_filter(filter).into_iter().map(|p| p.to_lowercase()).collect();
-    let dest_root_clean = effective_dest.trim_end_matches('\\').to_lowercase();
     let src_root = std::path::Path::new(source);
     let mut removed = 0u32;
     cleanup_extra_empty_dirs_dfs(
         std::path::Path::new(&to_long_path(effective_dest)),
         src_root,
         effective_dest,
-        &dest_root_clean,
         &lower_patterns,
         &mut removed,
     );
@@ -668,9 +911,17 @@ fn transfer_parallel(
     preflight::ensure_free_space(destination, effective_dest, source_bytes)?;
 
     let shards_total = shard_list.len() as u32;
-    let usb = preflight::is_path_on_usb(source) || preflight::is_path_on_usb(effective_dest);
+    let src_profile = preflight::drive_profile(source);
+    let dst_profile = preflight::drive_profile(effective_dest);
+    let usb = src_profile.is_removable
+        || dst_profile.is_removable
+        || src_profile.is_usb_bus
+        || dst_profile.is_usb_bus;
     let move_mode = mode == "move";
     let skip_conflict = conflict == "skip";
+    let dest_had_files = move_mode && trash::dir_has_entries(effective_dest);
+    let move_candidates =
+        if dest_had_files { trash::collect_relative_files(source) } else { vec![] };
 
     log_event(&format!(
         "parallel: {} shards, {} workers, {} bytes est (source {} + extra {}), mode={}",
@@ -924,7 +1175,11 @@ fn transfer_parallel(
                 live_workers.fetch_sub(1, Ordering::SeqCst);
                 match outcome {
                     Ok(outcome) => {
-                        done_shards.fetch_add(1, Ordering::SeqCst);
+                        // Only mark clean shards done here; failed shards are counted
+                        // once if a retry recovers them.
+                        if outcome.failed == 0 && outcome.exit_code < 8 {
+                            done_shards.fetch_add(1, Ordering::SeqCst);
+                        }
                         lock_ok(&outcomes).push(outcome);
                     }
                     Err(e) => log_event(&format!("shard {} spawn failed: {}", shard.id, e)),
@@ -983,9 +1238,9 @@ fn transfer_parallel(
                 MAX_RETRY_ATTEMPTS,
                 prev.failed
             ));
-            // Roll back the failed attempt's byte contribution so the tracker
+            // Roll back the failed attempt's live counters so the tracker
             // reflects exactly one completed pass over this shard afterwards.
-            lock_ok(&tracker).revert_bytes(prev.counted_bytes);
+            lock_ok(&tracker).revert_outcome(&prev);
             live_workers.fetch_add(1, Ordering::SeqCst);
             let retried = if let Some(files) = chunk_files {
                 let shard = shards::Shard {
@@ -1020,7 +1275,7 @@ fn transfer_parallel(
             live_workers.fetch_sub(1, Ordering::SeqCst);
             match retried {
                 Ok(fresh) => {
-                    if fresh.failed == 0 {
+                    if fresh.failed == 0 && fresh.exit_code < 8 {
                         done_shards.fetch_add(1, Ordering::SeqCst);
                     }
                     retried_ok += pool::recovered_from_retry(prev.failed, fresh.failed);
@@ -1104,7 +1359,7 @@ fn transfer_parallel(
     s.duration_ms = start.elapsed().as_millis() as u64;
 
     // — Post-transfer tail — mirrors the sequential engine -------------------
-    if s.error_code >= 8 || s.error_code < 0 && !s.error_message.is_empty() && s.error_code == -1 {
+    if s.error_code >= 8 || (s.error_code == -1 && !s.error_message.is_empty()) {
         log_event(&format!(
             "parallel failed code={} transferred={} skipped={} failed={} msg={}",
             s.error_code, s.transferred, s.skipped, s.failed, s.error_message
@@ -1118,7 +1373,7 @@ fn transfer_parallel(
     ));
 
     if move_mode && s.failed == 0 {
-        trash::log_trash(mode, source, effective_dest, vec![]);
+        trash::log_move_trash(source, effective_dest, dest_had_files, move_candidates);
         remove_empty_dirs(std::path::Path::new(source));
     }
     // Parallel Sync logs its trash entry in phase 1, where the backup exists.

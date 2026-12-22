@@ -47,12 +47,13 @@ pub fn verify_with_mode(source: &str, destination: &str, mode: &str) -> (u32, St
     }
 }
 
-/// Compute SHA-256 hash of a file.
+/// Compute SHA-256 hash of a file using a 256 KB buffer tuned for NVMe throughput.
 pub fn hash_file_sha256(path: &Path) -> Result<[u8; 32], std::io::Error> {
+    const BUF_SIZE: usize = 256 * 1024;
     let file = File::open(path)?;
-    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    let mut reader = BufReader::with_capacity(BUF_SIZE, file);
     let mut hasher = Sha256::new();
-    let mut buffer = [0u8; 64 * 1024];
+    let mut buffer = vec![0u8; BUF_SIZE];
 
     loop {
         let count = reader.read(&mut buffer)?;
@@ -124,7 +125,7 @@ pub fn verify_checksums_sha256(source: &str, destination: &str) -> Result<u32, S
     }
 
     let workers = std::thread::available_parallelism()
-        .map(|n| n.get().clamp(2, 4))
+        .map(|n| (n.get() / 2).clamp(2, 8))
         .unwrap_or(2)
         .min(pairs.len());
     let cursor = AtomicUsize::new(0);

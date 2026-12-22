@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ModalShell from "./ModalShell.svelte";
   import { basename } from "$lib/format";
   let {
     destPath,
@@ -7,31 +8,29 @@
   }: { destPath: string; onCancel: () => void; onConfirm: () => void } = $props();
 </script>
 
-<div
-  class="overlay"
-  role="dialog"
-  aria-modal="true"
-  aria-label="Sync will delete files"
-  tabindex="-1"
->
-  <button type="button" aria-label="Dismiss" onclick={onCancel} class="overlay-backdrop"></button>
+<ModalShell ariaLabel="Sync will delete files" variant="center" zIndex={200} onDismiss={onCancel}>
   <div class="modal">
     <div class="modal-head">
       <div class="icon icon--red">
         <svg width="18" height="18" viewBox="0 0 20 20" fill="none">
           <path
             d="M10 3l7.5 13H2.5L10 3z"
-            stroke="#ff453a"
+            stroke="var(--red)"
             stroke-width="1.5"
             fill="none"
             stroke-linejoin="round"
           />
-          <path d="M10 8v4m0 2.5v.5" stroke="#ff453a" stroke-width="1.5" stroke-linecap="round" />
+          <path
+            d="M10 8v4m0 2.5v.5"
+            stroke="var(--red)"
+            stroke-width="1.5"
+            stroke-linecap="round"
+          />
         </svg>
       </div>
       <div>
         <p class="modal-title">Sync will delete files</p>
-        <p class="modal-sub">This cannot be undone</p>
+        <p class="modal-sub">Small deletions are backed up for 7 days</p>
       </div>
     </div>
     <p class="modal-body">
@@ -39,37 +38,21 @@
         >{basename(destPath)}</strong
       >
       that doesn't exist in the source will be
-      <strong class="strong strong--red">permanently deleted</strong>.
+      <strong class="strong strong--red">deleted</strong>. Warp keeps a temporary backup in
+      <code>%TEMP%\.warp-trash</code> (up to 50 MB total, 7 days) so small syncs can be undone; larger
+      deletions cannot be restored.
     </p>
     <div class="modal-actions">
       <button onclick={onCancel} class="btn btn--ghost">Cancel</button>
       <button onclick={onConfirm} class="btn btn--danger">Sync & Delete</button>
     </div>
   </div>
-</div>
+</ModalShell>
 
 <style>
-  .overlay {
-    position: fixed;
-    inset: 0;
-    z-index: 200;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 24px;
-  }
-  .overlay-backdrop {
-    position: fixed;
-    inset: 0;
-    border: none;
-    padding: 0;
-    margin: 0;
-    background: rgba(0, 0, 0, 0.45);
-    backdrop-filter: blur(6px);
-    cursor: default;
-  }
   .modal {
     position: relative;
+    z-index: 1;
     background: var(--modal-bg);
     border: 1px solid var(--modal-border);
     box-shadow: var(--modal-shadow);

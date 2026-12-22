@@ -5,23 +5,47 @@ import type { UiStore } from "$lib/stores/ui.svelte";
 export type KeyActions = {
   handleStart: () => void;
   reset: () => void;
+  requestCancel?: () => void;
 };
+
+function isModalOpen(ui: UiStore, updater?: { showUpdateModal: boolean }): boolean {
+  return (
+    ui.showAppearance ||
+    ui.showRecent ||
+    ui.showQueue ||
+    ui.showSyncWarning ||
+    ui.dropConflict ||
+    !!updater?.showUpdateModal
+  );
+}
+
+function isInteractiveTarget(target: EventTarget | null): boolean {
+  if (!target || typeof target !== "object") return false;
+  const el = target as { tagName?: string; isContentEditable?: boolean };
+  const tag = el.tagName?.toUpperCase();
+  return (
+    tag === "INPUT" ||
+    tag === "TEXTAREA" ||
+    tag === "SELECT" ||
+    tag === "BUTTON" ||
+    tag === "A" ||
+    !!el.isContentEditable
+  );
+}
 
 export function createKeyHandler(
   transfer: TransferStore,
   ui: UiStore,
   actions: KeyActions,
+  updater?: { showUpdateModal: boolean },
 ): (e: KeyboardEvent) => void {
   return (e: KeyboardEvent) => {
     if (e.key === "Escape") {
-      if (transfer.isProcessing) void transfer.cancelTransfer();
-      else if (transfer.lastSummary) actions.reset();
-      else if (ui.showAppearance) ui.showAppearance = false;
-      else if (ui.showRecent) ui.showRecent = false;
-      else if (ui.showQueue) ui.showQueue = false;
-      else if (ui.showCompare) ui.showCompare = false;
-      else if (ui.showSyncWarning) ui.showSyncWarning = false;
-      else if (ui.dropConflict) ui.dropConflict = false;
+      if (isModalOpen(ui, updater)) return;
+      if (transfer.isProcessing) {
+        if (actions.requestCancel) actions.requestCancel();
+        else void transfer.cancelTransfer();
+      } else if (transfer.lastSummary) actions.reset();
     }
     if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "o") {
       e.preventDefault();
@@ -31,19 +55,12 @@ export function createKeyHandler(
       e.preventDefault();
       void transfer.browseDest();
     }
-    if ((e.metaKey || e.ctrlKey) && (e.key === "=" || e.key === "+")) {
-      e.preventDefault();
-      ui.zoomIn();
-    }
-    if ((e.metaKey || e.ctrlKey) && (e.key === "-" || e.key === "_")) {
-      e.preventDefault();
-      ui.zoomOut();
-    }
-    if ((e.metaKey || e.ctrlKey) && e.key === "0") {
-      e.preventDefault();
-      ui.setScale(1.0);
-    }
-    if (e.key === "Enter" && transfer.canStart && !ui.showSyncWarning) {
+    if (
+      e.key === "Enter" &&
+      transfer.canStart &&
+      !isModalOpen(ui, updater) &&
+      !isInteractiveTarget(e.target)
+    ) {
       e.preventDefault();
       actions.handleStart();
     }

@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 // Native Direct File Transfer Engine (Phase 3.0)
 //
 // Bypasses subprocess pipes and string formatting to achieve direct Win32
@@ -19,8 +18,9 @@ use windows::core::PCWSTR;
 use windows::Win32::Foundation::{CloseHandle, BOOL, HANDLE, INVALID_HANDLE_VALUE};
 #[cfg(windows)]
 use windows::Win32::Storage::FileSystem::{
-    CopyFileExW, CreateFileW, GetVolumeInformationW, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL,
-    FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    CopyFileExW, CreateFileW, GetVolumeInformationW, CREATE_ALWAYS, CREATE_NEW,
+    FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, OPEN_EXISTING,
 };
 #[cfg(windows)]
 use windows::Win32::System::Ioctl::FSCTL_DUPLICATE_EXTENTS_TO_FILE;
@@ -45,7 +45,7 @@ pub fn supports_block_cloning(path: &str) -> bool {
     #[cfg(windows)]
     {
         let drive = crate::preflight::extract_drive(path);
-        if drive.is_empty() {
+        if drive.is_empty() || drive.starts_with(r"\\") {
             return false;
         }
         let root = crate::preflight::drive_root(&drive);
@@ -71,12 +71,14 @@ pub fn supports_block_cloning(path: &str) -> bool {
 }
 
 /// Attempts block cloning (instant metadata extent duplication) on ReFS / Dev Drive.
+/// Returns `Ok(true)` if cloned, `Ok(false)` if skipped because `skip_existing` and target exists.
+/// Cleans up any partially created empty destination file if `DeviceIoControl` fails.
 #[cfg(windows)]
-pub fn clone_file_cow(src: &Path, dst: &Path) -> Result<(), std::io::Error> {
-    let src_wide: Vec<u16> =
-        to_long_path(&src.to_string_lossy()).encode_utf16().chain(std::iter::once(0)).collect();
-    let dst_wide: Vec<u16> =
-        to_long_path(&dst.to_string_lossy()).encode_utf16().chain(std::iter::once(0)).collect();
+pub fn clone_file_cow(src: &Path, dst: &Path, skip_existing: bool) -> Result<bool, std::io::Error> {
+    let src_long = to_long_path(&src.to_string_lossy());
+    let dst_long = to_long_path(&dst.to_string_lossy());
+    let src_wide: Vec<u16> = src_long.encode_utf16().chain(std::iter::once(0)).collect();
+    let dst_wide: Vec<u16> = dst_long.encode_utf16().chain(std::iter::once(0)).collect();
 
     unsafe {
         let src_handle = CreateFileW(
@@ -93,23 +95,37 @@ pub fn clone_file_cow(src: &Path, dst: &Path) -> Result<(), std::io::Error> {
             return Err(std::io::Error::last_os_error());
         }
 
+        let disposition = if skip_existing { CREATE_NEW } else { CREATE_ALWAYS };
         let dst_handle = match CreateFileW(
             PCWSTR(dst_wide.as_ptr()),
             FILE_GENERIC_READ.0 | FILE_GENERIC_WRITE.0,
             FILE_SHARE_READ,
             None,
-            CREATE_ALWAYS,
+            disposition,
             FILE_ATTRIBUTE_NORMAL,
             None,
         ) {
             Ok(h) if h != INVALID_HANDLE_VALUE => h,
             _ => {
+                let err = std::io::Error::last_os_error();
                 let _ = CloseHandle(src_handle);
-                return Err(std::io::Error::last_os_error());
+                // ERROR_FILE_EXISTS (80) with CREATE_NEW means atomically skipped.
+                if skip_existing && err.raw_os_error() == Some(80) {
+                    return Ok(false);
+                }
+                return Err(err);
             }
         };
 
-        let meta = src.metadata()?;
+        let meta = match fs::metadata(&src_long) {
+            Ok(m) => m,
+            Err(e) => {
+                let _ = CloseHandle(src_handle);
+                let _ = CloseHandle(dst_handle);
+                let _ = fs::remove_file(&dst_long);
+                return Err(e);
+            }
+        };
         let file_size = meta.len() as i64;
 
         let mut data = DuplicateExtentsData {
@@ -135,25 +151,34 @@ pub fn clone_file_cow(src: &Path, dst: &Path) -> Result<(), std::io::Error> {
         let _ = CloseHandle(dst_handle);
 
         if success.is_err() {
-            return Err(std::io::Error::last_os_error());
+            let err = std::io::Error::last_os_error();
+            // Never leave a 0-byte stub behind or fallback with skip_existing will
+            // mistake it for an existing file and silently skip the real copy.
+            let _ = fs::remove_file(&dst_long);
+            return Err(err);
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(not(windows))]
-pub fn clone_file_cow(_src: &Path, _dst: &Path) -> Result<(), std::io::Error> {
+pub fn clone_file_cow(
+    _src: &Path,
+    _dst: &Path,
+    _skip_existing: bool,
+) -> Result<bool, std::io::Error> {
     Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "CoW only on Windows ReFS"))
 }
 
 /// High-speed native copy of a single file using Win32 CopyFileExW with unbuffered fallback.
 /// Returns `Ok(Some(bytes))` when copied (including 0-byte files) and `Ok(None)` when skipped.
+#[allow(dead_code)]
 pub fn copy_file_direct(
     src: &Path,
     dst: &Path,
     skip_existing: bool,
 ) -> Result<Option<u64>, std::io::Error> {
-    copy_file_direct_cancellable(src, dst, skip_existing, None)
+    copy_file_direct_cancellable(src, dst, skip_existing, None, None)
 }
 
 #[cfg(windows)]
@@ -182,16 +207,19 @@ fn copy_file_direct_cancellable(
     dst: &Path,
     skip_existing: bool,
     cancel_flag: Option<&AtomicBool>,
+    known_size: Option<u64>,
 ) -> Result<Option<u64>, std::io::Error> {
-    let meta = src.metadata()?;
-    let size = meta.len();
+    let src_long = to_long_path(&src.to_string_lossy());
+    let dst_long = to_long_path(&dst.to_string_lossy());
+    let size = match known_size {
+        Some(s) => s,
+        None => fs::metadata(&src_long)?.len(),
+    };
 
     #[cfg(windows)]
     {
-        let src_wide: Vec<u16> =
-            to_long_path(&src.to_string_lossy()).encode_utf16().chain(std::iter::once(0)).collect();
-        let dst_wide: Vec<u16> =
-            to_long_path(&dst.to_string_lossy()).encode_utf16().chain(std::iter::once(0)).collect();
+        let src_wide: Vec<u16> = src_long.encode_utf16().chain(std::iter::once(0)).collect();
+        let dst_wide: Vec<u16> = dst_long.encode_utf16().chain(std::iter::once(0)).collect();
 
         let mut flags = 0u32;
         if skip_existing {
@@ -201,8 +229,11 @@ fn copy_file_direct_cancellable(
             flags |= COPY_FILE_NO_BUFFERING;
         }
 
+        // Only attach the per-chunk Win32 cancel callback for >= 1 MB files so
+        // tiny-file trees avoid 100k+ unnecessary callback transitions.
+        let use_cb = cancel_flag.is_some() && size >= 1024 * 1024;
         let progress_cb: windows::Win32::Storage::FileSystem::LPPROGRESS_ROUTINE =
-            if cancel_flag.is_some() { Some(cancel_progress_routine) } else { None };
+            if use_cb { Some(cancel_progress_routine) } else { None };
         let progress_data = cancel_flag
             .map(|f| f as *const AtomicBool as *const std::ffi::c_void)
             .unwrap_or(std::ptr::null());
@@ -263,18 +294,22 @@ fn precreate_directories_sized(
     dst_root: &Path,
 ) -> Result<Vec<(PathBuf, PathBuf, u64)>, std::io::Error> {
     let mut file_pairs = Vec::new();
-    let mut dir_stack = vec![(src_root.to_path_buf(), dst_root.to_path_buf())];
+    let src_long = PathBuf::from(to_long_path(&src_root.to_string_lossy()));
+    let dst_long = PathBuf::from(to_long_path(&dst_root.to_string_lossy()));
+    let mut dir_stack = vec![(src_long, dst_long)];
 
     while let Some((src_dir, dst_dir)) = dir_stack.pop() {
-        if !dst_dir.exists() {
-            fs::create_dir_all(&dst_dir)?;
+        let dst_dir_long = to_long_path(&dst_dir.to_string_lossy());
+        if !Path::new(&dst_dir_long).exists() {
+            fs::create_dir_all(&dst_dir_long)?;
         }
 
-        if let Ok(entries) = fs::read_dir(&src_dir) {
+        let src_dir_long = to_long_path(&src_dir.to_string_lossy());
+        if let Ok(entries) = fs::read_dir(&src_dir_long) {
             for entry in entries.flatten() {
                 let path = entry.path();
                 let name = entry.file_name();
-                let target = dst_dir.join(&name);
+                let target = PathBuf::from(&dst_dir_long).join(&name);
 
                 if let Ok(ft) = entry.file_type() {
                     if ft.is_symlink() {
@@ -296,6 +331,7 @@ fn precreate_directories_sized(
 }
 
 /// Recursively discovers and pre-creates destination directory skeleton in bulk.
+#[allow(dead_code)]
 pub fn precreate_directories(
     src_root: &Path,
     dst_root: &Path,
@@ -307,7 +343,9 @@ pub fn precreate_directories(
 }
 
 /// Statistics outcome of a native direct transfer.
+#[cfg(test)]
 #[derive(Clone, Debug, Default)]
+#[allow(dead_code)]
 pub struct NativeTransferSummary {
     pub total_files: u32,
     pub transferred: u32,
@@ -317,7 +355,8 @@ pub struct NativeTransferSummary {
     pub duration_ms: u64,
 }
 
-/// Executes parallel direct transfer across Rayon / OS threads.
+/// Executes parallel direct transfer across OS threads.
+#[cfg(test)]
 pub fn run_native_transfer(
     src_dir: &str,
     dst_dir: &str,
@@ -329,12 +368,11 @@ pub fn run_native_transfer(
     let src_path = Path::new(src_dir);
     let dst_path = Path::new(dst_dir);
 
-    // Check for Block Cloning support. Like the production path, require an
-    // exact drive match — a string prefix would accept a different volume.
+    // Check for Block Cloning support. Require an exact case-insensitive drive match.
     let src_drive = crate::preflight::extract_drive(src_dir);
     let use_cow = supports_block_cloning(dst_dir)
         && !src_drive.is_empty()
-        && src_drive == crate::preflight::extract_drive(dst_dir);
+        && src_drive.eq_ignore_ascii_case(&crate::preflight::extract_drive(dst_dir));
 
     let file_pairs = Arc::new(precreate_directories_sized(src_path, dst_path)?);
     let total_files = file_pairs.len() as u32;
@@ -364,15 +402,30 @@ pub fn run_native_transfer(
             let idx = next_idx.fetch_add(1, Ordering::Relaxed);
             let Some((src, dst, sz_hint)) = pairs.get(idx) else { break };
 
-            if use_cow && !(skip_existing && dst.exists()) {
-                if let Ok(()) = clone_file_cow(src, dst) {
-                    t_count.fetch_add(1, Ordering::Relaxed);
-                    b_done.fetch_add(*sz_hint, Ordering::Relaxed);
-                    continue;
+            if use_cow {
+                match clone_file_cow(src, dst, skip_existing) {
+                    Ok(true) => {
+                        t_count.fetch_add(1, Ordering::Relaxed);
+                        b_done.fetch_add(*sz_hint, Ordering::Relaxed);
+                        continue;
+                    }
+                    Ok(false) => {
+                        s_count.fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    }
+                    Err(_) => {
+                        // Fall through to standard copy (partial stub already removed).
+                    }
                 }
             }
 
-            match copy_file_direct_cancellable(src, dst, skip_existing, Some(&is_cancel)) {
+            match copy_file_direct_cancellable(
+                src,
+                dst,
+                skip_existing,
+                Some(&is_cancel),
+                Some(*sz_hint),
+            ) {
                 Ok(Some(sz)) => {
                     t_count.fetch_add(1, Ordering::Relaxed);
                     b_done.fetch_add(sz, Ordering::Relaxed);
@@ -423,18 +476,21 @@ pub fn warp_file_op_native(
     let src_path = Path::new(&req.source);
     let dst_path = Path::new(&req.effective_dest);
 
-    // Block cloning only works within one volume; compare the drives directly
-    // instead of a loose string-prefix check.
-    let same_volume = !crate::preflight::extract_drive(&req.source).is_empty()
-        && crate::preflight::extract_drive(&req.source)
-            == crate::preflight::extract_drive(&req.effective_dest);
+    let src_drive = crate::preflight::extract_drive(&req.source);
+    let same_volume = !src_drive.is_empty()
+        && src_drive.eq_ignore_ascii_case(&crate::preflight::extract_drive(&req.effective_dest));
+    let cross_drive_move = is_move && !same_volume;
     let use_cow = same_volume && supports_block_cloning(&req.effective_dest);
+    let dest_had_files = is_move && crate::trash::dir_has_entries(&req.effective_dest);
+    let moved_rels = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let pending_deletes = Arc::new(std::sync::Mutex::new(Vec::<(String, Option<String>)>::new()));
 
     let file_pairs = Arc::new(
         precreate_directories_sized(src_path, dst_path)
             .map_err(|e| format!("Failed to create directories: {e}"))?,
     );
     let total_discovered = file_pairs.len() as u32;
+    let indeterminate = total_bytes == 0;
 
     let transferred = Arc::new(AtomicU32::new(0));
     let skipped = Arc::new(AtomicU32::new(0));
@@ -456,9 +512,9 @@ pub fn warp_file_op_native(
             let l_file_p = Arc::clone(&last_file);
             let is_done_reporter = Arc::clone(&is_done);
             scope.spawn(move || {
-                let mut last_emit = Instant::now();
                 let mut last_bytes = 0u64;
                 let mut last_files = 0u32;
+                let mut speed = crate::progress::SpeedEwma::new();
                 let mut throttle = crate::progress::EmitThrottle::new();
                 while !is_done_reporter.load(Ordering::Relaxed) {
                     std::thread::sleep(std::time::Duration::from_millis(60));
@@ -468,6 +524,10 @@ pub fn warp_file_op_native(
                         continue;
                     }
                     let now = Instant::now();
+                    let delta = cur_bytes.saturating_sub(last_bytes);
+                    speed.note_bytes(delta, now);
+                    last_bytes = cur_bytes;
+                    last_files = cur_files;
                     let pct = if total_bytes > 0 {
                         crate::overall_pct(cur_bytes, total_bytes)
                     } else {
@@ -476,27 +536,23 @@ pub fn warp_file_op_native(
                     if !throttle.should_emit(pct, now) {
                         continue;
                     }
-                    let elapsed_sec = now.duration_since(last_emit).as_secs_f64();
                     let cur_name = l_file_p.lock().unwrap_or_else(|e| e.into_inner()).clone();
-
-                    let speed_bps = if elapsed_sec > 0.0 {
-                        ((cur_bytes.saturating_sub(last_bytes)) as f64 / elapsed_sec) as u64
+                    let speed_bps = speed.bps();
+                    let speed_str = if speed.speed_str().is_empty() {
+                        crate::fmt_speed(speed_bps)
                     } else {
-                        0
+                        speed.speed_str().to_string()
                     };
-                    last_bytes = cur_bytes;
-                    last_files = cur_files;
-                    last_emit = now;
 
                     let _ = win_progress.emit(
                         "warp-progress",
                         crate::WarpProgress {
                             percentage: pct,
                             current_file: cur_name,
-                            speed: crate::fmt_speed(speed_bps),
+                            speed: speed_str,
                             files_done: cur_files,
                             files_total: total_discovered,
-                            indeterminate: false,
+                            indeterminate,
                             bytes_per_sec: speed_bps,
                             bytes_done: cur_bytes,
                             total_bytes,
@@ -518,6 +574,8 @@ pub fn warp_file_op_native(
             let f_count = Arc::clone(&failed);
             let b_done = Arc::clone(&bytes_done);
             let l_file = Arc::clone(&last_file);
+            let moved_rels_w = Arc::clone(&moved_rels);
+            let pending_del_w = Arc::clone(&pending_deletes);
             let win_err = window.clone();
 
             handles.push(scope.spawn(move || loop {
@@ -541,14 +599,57 @@ pub fn warp_file_op_native(
                     *g = fname.clone();
                 }
 
-                if use_cow && !(skip_existing && dst.exists()) {
-                    if let Ok(()) = clone_file_cow(src, dst) {
-                        t_count.fetch_add(1, Ordering::Relaxed);
-                        b_done.fetch_add(*sz_hint, Ordering::Relaxed);
-                        if is_move {
-                            let _ = fs::remove_file(src);
+                let finish_move = |src_p: &Path, moved_ok: u64| {
+                    let src_long = to_long_path(&src_p.to_string_lossy());
+                    if is_move {
+                        let rel_opt = if dest_had_files {
+                            crate::preflight::strip_relative_within(
+                                &src_p.to_string_lossy(),
+                                &req.source,
+                            )
+                        } else {
+                            None
+                        };
+                        if cross_drive_move {
+                            // Two-phase cross-drive move: defer deleting source files
+                            // until after the copy phase completes so failed files stay safe.
+                            pending_del_w
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .push((src_long, rel_opt));
+                        } else {
+                            if let Err(e) = fs::remove_file(&src_long) {
+                                f_count.fetch_add(1, Ordering::Relaxed);
+                                let msg =
+                                    format!("{fname} — copied, but failed to remove source: {e}");
+                                let _ = win_err.emit("warp-error", msg.clone());
+                                let _ = win_err
+                                    .emit("warp-failed-file", src_p.to_string_lossy().to_string());
+                                crate::log_event(&format!("native move remove failed: {msg}"));
+                                return;
+                            }
+                            if let Some(rel) = rel_opt {
+                                moved_rels_w.lock().unwrap_or_else(|e| e.into_inner()).push(rel);
+                            }
                         }
-                        continue;
+                    }
+                    t_count.fetch_add(1, Ordering::Relaxed);
+                    b_done.fetch_add(moved_ok, Ordering::Relaxed);
+                };
+
+                if use_cow {
+                    match clone_file_cow(src, dst, skip_existing) {
+                        Ok(true) => {
+                            finish_move(src, *sz_hint);
+                            continue;
+                        }
+                        Ok(false) => {
+                            s_count.fetch_add(1, Ordering::Relaxed);
+                            continue;
+                        }
+                        Err(_) => {
+                            // Fall through to CopyFileExW (0-byte stub already cleaned up).
+                        }
                     }
                 }
 
@@ -557,14 +658,10 @@ pub fn warp_file_op_native(
                     dst,
                     skip_existing,
                     Some(&control.cancelled),
+                    Some(*sz_hint),
                 ) {
                     Ok(Some(sz)) => {
-                        t_count.fetch_add(1, Ordering::Relaxed);
-                        b_done.fetch_add(sz, Ordering::Relaxed);
-                        // Only remove a source file once it landed.
-                        if is_move {
-                            let _ = fs::remove_file(src);
-                        }
+                        finish_move(src, sz);
                     }
                     Ok(None) => {
                         s_count.fetch_add(1, Ordering::Relaxed);
@@ -573,6 +670,7 @@ pub fn warp_file_op_native(
                         f_count.fetch_add(1, Ordering::Relaxed);
                         let msg = format!("{fname} — {e}");
                         let _ = win_err.emit("warp-error", msg.clone());
+                        let _ = win_err.emit("warp-failed-file", src.to_string_lossy().to_string());
                         crate::log_event(&format!("native copy failed: {msg}"));
                     }
                 }
@@ -587,18 +685,46 @@ pub fn warp_file_op_native(
         let _ = reporter.join();
     });
 
+    // Two-phase cross-drive move delete pass: only delete source files that
+    // copied cleanly. Any failed file stays untouched in source.
+    let mut final_failed = failed.load(Ordering::Relaxed);
     let final_transferred = transferred.load(Ordering::Relaxed);
     let final_skipped = skipped.load(Ordering::Relaxed);
-    let final_failed = failed.load(Ordering::Relaxed);
     let final_bytes = bytes_done.load(Ordering::Relaxed);
     let is_cancel = control.is_cancelled();
+
+    if cross_drive_move && !is_cancel {
+        let to_delete = pending_deletes.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        for (src_long, rel_opt) in to_delete {
+            if control.is_cancelled() {
+                break;
+            }
+            if let Err(e) = fs::remove_file(&src_long) {
+                final_failed += 1;
+                let msg = format!("{src_long} — copied, but failed to remove source: {e}");
+                let _ = window.emit("warp-error", msg.clone());
+                let _ =
+                    window.emit("warp-failed-file", crate::preflight::clean_long_prefix(&src_long));
+                crate::log_event(&format!("native cross-drive move remove failed: {msg}"));
+                continue;
+            }
+            if let Some(rel) = rel_opt {
+                moved_rels.lock().unwrap_or_else(|e| e.into_inner()).push(rel);
+            }
+        }
+    }
 
     // Move cleanup records trash for Undo and removes only directories left fully empty.
     // Unlike remove_dir_all this can never delete a source file that was skipped,
     // locked, or failed to copy.
-    if is_move && final_failed == 0 && !is_cancel {
-        crate::trash::log_trash(&req.mode, &req.source, &req.effective_dest, vec![]);
-        crate::remove_empty_dirs(Path::new(&req.source));
+    if is_move && !is_cancel {
+        let rels = moved_rels.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if !rels.is_empty() || final_failed == 0 {
+            crate::trash::log_move_trash(&req.source, &req.effective_dest, dest_had_files, rels);
+        }
+        if final_failed == 0 {
+            crate::remove_empty_dirs(Path::new(&req.source));
+        }
     }
 
     let mut verified = false;

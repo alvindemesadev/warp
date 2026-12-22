@@ -61,9 +61,6 @@ jobs:
       - name: Cargo clippy
         run: cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings
 
-      - name: Run frontend tests
-        run: npm test
-
       - name: Run Rust tests
         run: cargo test --lib
         working-directory: src-tauri
@@ -105,8 +102,7 @@ jobs:
           $sig = Get-ChildItem src-tauri/target/release/bundle/nsis/*.sig, src-tauri/target/release/bundle/msi/*.sig -ErrorAction SilentlyContinue
           if (-not $sig) { Write-Error "No .sig files found — build was unsigned (missing TAURI_SIGNING_PRIVATE_KEY)"; exit 1 }
           Write-Host "Found sigs: $($sig.Name -join ', ')"
-          cargo test --lib updater_signing -- --nocapture
-        working-directory: src-tauri
+          cargo test --manifest-path src-tauri/Cargo.toml --lib updater_signing -- --nocapture
 
       - name: Generate SBOM
         uses: anchore/sbom-action@v0

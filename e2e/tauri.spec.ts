@@ -92,61 +92,49 @@ test.describe("Warp E2E (mocked Tauri IPC)", () => {
     expect(pauses).toEqual([true, false]);
   });
 
-  test("a custom 5 MB/s throttle reaches the backend", async ({ page }) => {
+  test("always transfers at unlimited max speed (throttle 0)", async ({ page }) => {
     await setup(page);
-    await page.getByRole("button", { name: "Custom", exact: true }).click();
-    await page
-      .getByRole("spinbutton", { name: "Custom speed limit in megabytes per second" })
-      .fill("5");
     await page.getByRole("button", { name: "Copy Files" }).click();
     await expect(page.getByText("Transfer complete")).toBeVisible();
-    expect((await warpArgs(page))[0]?.["throttle"]).toBe(5);
+    expect((await warpArgs(page))[0]?.["throttle"]).toBe(0);
   });
 
-  test("structural verification mode is sent and reported", async ({ page }) => {
+  test("SHA-256 hash verification mode is sent and reported", async ({ page }) => {
     await setup(page, {
-      summary: { verified: true, verifyMismatches: 0, verifyMode: "structural" },
+      summary: { verified: true, verifyMismatches: 0, verifyMode: "hash" },
     });
-    await page.getByRole("button", { name: "Quick", exact: true }).click();
+    await page
+      .getByRole("group", { name: "Verify after transfer" })
+      .getByRole("button", { name: "On", exact: true })
+      .click();
     await page.getByRole("button", { name: "Copy Files" }).click();
     await expect(page.getByText(/Verified/).first()).toBeVisible();
     const args = await warpArgs(page);
     expect(args[0]?.["verify"]).toBe(true);
-    expect(args[0]?.["verifyMode"]).toBe("structural");
+    expect(args[0]?.["verifyMode"]).toBe("hash");
   });
 
-  test("queue runs three jobs sequentially with a combined summary", async ({ page }) => {
-    await setup(page);
-    for (const source of ["C:\\one", "C:\\two", "C:\\three"]) {
-      // Clear the previous job so a new drop fills source then destination
-      // (dropping onto two filled slots opens the slot-conflict modal).
-      const clearSource = page.getByRole("button", { name: "Clear source" });
-      const clearDest = page.getByRole("button", { name: "Clear destination" });
-      if (await clearSource.count()) await clearSource.click();
-      if (await clearDest.count()) await clearDest.click();
-      await dropFolders(page, source, DST);
-      await expect(page.getByRole("button", { name: "Copy Files" })).toBeEnabled();
-      await page.getByRole("button", { name: "+ Add to queue" }).click();
-    }
-    await page.getByRole("button", { name: "Queue (3)" }).click();
-    await page.getByRole("button", { name: "Run queue" }).click();
-    await expect(page.getByText("Transfer complete")).toBeVisible({ timeout: 10000 });
-    const args = await warpArgs(page);
-    expect(args.map((a) => a["source"])).toEqual(["C:\\one", "C:\\two", "C:\\three"]);
-  });
-
-  test("compare dry run shows files, bytes and skips without starting a transfer", async ({
+  test("Explorer multi-item batch opens compact card and runs immediately with no Queue UI", async ({
     page,
   }) => {
-    await setup(page, {
-      compareResult: { bytes: 1048576, files: 12, skipped: 3, extra: 2 },
-    });
-    await page.getByRole("button", { name: "Compare" }).click();
-    await expect(page.getByRole("dialog", { name: "Compare before copy" })).toBeVisible();
-    await expect(page.getByText(/12 files/)).toBeVisible();
-    await expect(page.getByText(/3 files already match/)).toBeVisible();
-    await expect(page.getByText(/2 files would be deleted/)).toBeVisible();
-    expect(await warpArgs(page)).toHaveLength(0);
+    await setup(page);
+    await page.evaluate((dest) => {
+      const bridge = (window as unknown as Record<string, unknown>)["__warpTest"] as {
+        emit: (event: string, payload: unknown) => void;
+      };
+      bridge.emit("warp-cli-load", {
+        sources: ["C:\\one", "C:\\two", "C:\\three"],
+        target: dest,
+        mode: "copy",
+        autoStart: true,
+        compact: true,
+      });
+    }, DST);
+    await expect(page.getByRole("region", { name: "File Explorer transfer" })).toBeVisible();
+    await expect(page.getByRole("dialog", { name: "Transfer queue" })).toHaveCount(0);
+    await expect(page.getByText("Copied 3 items")).toBeVisible({ timeout: 10000 });
+    const args = await warpArgs(page);
+    expect(args.map((a) => a["source"])).toEqual(["C:\\one", "C:\\two", "C:\\three"]);
   });
 
   test("a non-English file name from robocopy appears in the live list", async ({ page }) => {

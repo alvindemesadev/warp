@@ -7,7 +7,8 @@
 //                     the sequential engine keeps its own inline copy untouched
 //                     so the shipped behavior can never silently drift.
 //  - `shard_args`   : robocopy argument set for one shard.
-//  - `resolve_workers_for` : contention-aware worker-count policy.
+//  - `choose_auto_workers_with_reason` : hardware- and workload-aware policy.
+//  - `resolve_workers_for` : legacy/explicit compatibility wrapper.
 //  - `consume_stream` : parses one child's stdout into local shard counters +
 //                     optional shared tracker events.
 
@@ -218,9 +219,14 @@ impl Tracker {
         }
     }
 
-    /// Undo a failed attempt's byte accounting before a retry re-runs it.
-    pub(crate) fn revert_bytes(&mut self, n: u64) {
-        self.bytes_done = self.bytes_done.saturating_sub(n);
+    /// Undo a failed attempt's live accounting before a retry re-runs it.
+    pub(crate) fn revert_outcome(&mut self, prev: &ShardOutcome) {
+        self.bytes_done = self.bytes_done.saturating_sub(prev.counted_bytes);
+        let seen = prev.transferred.saturating_add(prev.skipped).saturating_add(prev.failed);
+        self.files_seen = self.files_seen.saturating_sub(seen);
+        self.transferred = self.transferred.saturating_sub(prev.transferred);
+        self.skipped = self.skipped.saturating_sub(prev.skipped);
+        self.failed = self.failed.saturating_sub(prev.failed);
     }
 }
 
@@ -324,19 +330,87 @@ pub(crate) fn shard_args_with_filter(
     args
 }
 
-/// Worker-count policy. `requested` comes from the UI: 0 = Auto, 2..=8 explicit.
-///
-/// Hard gates first (correctness/accuracy over speed):
-///   - throttled transfers stay single-process — `/IPG` caps are per-process
-///     and splitting them would make the cap inaccurate
-///   - sync now uses two-phase parallel (phase 1: delete *EXTRA in parallel,
-///     phase 2: copy in parallel, strictly sequential — 8 delete -> 8 copy,
-///     never 4+4). Shard disjointness guarantees no cross-worker clobber.
-///     Throttle still gates sync to single.
-///
-/// Explicit requests bypass the job-size heuristics (the user decided) but
-/// never the hard gates. Auto applies medium caps: USB 2, network 3, local
-/// clamp 2..=6 (never assume more threads = faster).
+/// Inputs for the deterministic, hardware- and workload-aware worker policy.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct WorkerContext {
+    pub total_files: u64,
+    pub total_bytes: u64,
+    pub throttle: u32,
+    pub cpu_cores: usize,
+    pub is_network: bool,
+    pub is_removable: bool,
+    pub is_usb_bus: bool,
+    pub any_hdd: bool,
+    pub same_disk: bool,
+    pub slow_health: bool,
+}
+
+/// Deterministic 10-row worker selection matrix returning `(workers, reason)`.
+pub(crate) fn choose_auto_workers_with_reason(ctx: &WorkerContext) -> (usize, &'static str) {
+    // 1. Hard gate: `/IPG` throttling is per-process.
+    if ctx.throttle > 0 {
+        return (1, "throttle");
+    }
+    // 2. Empty or tiny job: thread/process startup outweighs gain.
+    if ctx.total_files == 0 || (ctx.total_files < 200 && ctx.total_bytes < 64 * 1024 * 1024) {
+        return (1, "small_job");
+    }
+    let avg_file_size = ctx.total_bytes / ctx.total_files;
+    // 3. Large sequential files already saturate bandwidth on 1 worker.
+    if avg_file_size >= 128 * 1024 * 1024 {
+        return (1, "large_sequential");
+    }
+    // 4. Slow / seek-bound media caps safely at 2 workers.
+    if ctx.is_removable {
+        return (2, "removable");
+    }
+    if ctx.any_hdd {
+        return (2, "hdd");
+    }
+    if ctx.slow_health {
+        return (2, "slow_health");
+    }
+    // 5. Network (UNC/SMB): hide per-file latency on small trees without flooding 1GbE.
+    if ctx.is_network {
+        return if avg_file_size < 1024 * 1024 && ctx.total_files >= 500 {
+            (4, "network_small")
+        } else {
+            (3, "network")
+        };
+    }
+    // 6. External USB SSD (non-removable, non-HDD, USB bus).
+    if ctx.is_usb_bus {
+        return (4, "usb_ssd");
+    }
+    // 7. Same physical SSD/NVMe disk: avoid doubling contention on one controller.
+    if ctx.same_disk {
+        return if avg_file_size >= 16 * 1024 * 1024 {
+            (2, "same_disk_large")
+        } else {
+            (4, "same_disk")
+        };
+    }
+    let base = (ctx.cpu_cores / 2).max(2);
+    // 8. Cross-drive SSD/NVMe, metadata-heavy small files on 8+ cores.
+    if avg_file_size < 256 * 1024 && ctx.total_files >= 1_000 && ctx.cpu_cores >= 8 {
+        return (8, "nvme_small");
+    }
+    // 9. Cross-drive SSD/NVMe, medium files (< 1 MB avg).
+    if avg_file_size < 1024 * 1024 {
+        return (6.min(base), "nvme_medium");
+    }
+    // 10. Cross-drive SSD/NVMe, larger files (1 MB .. < 128 MB avg).
+    (4.min(base), "nvme_large")
+}
+
+#[cfg(test)]
+pub(crate) fn choose_auto_workers(ctx: &WorkerContext) -> usize {
+    choose_auto_workers_with_reason(ctx).0
+}
+
+/// Legacy/explicit compatibility wrapper delegating Auto (`requested == 0`)
+/// to `choose_auto_workers_with_reason`.
+#[cfg(test)]
 pub(crate) fn resolve_workers_for(
     requested: u8,
     _mode: &str,
@@ -353,16 +427,19 @@ pub(crate) fn resolve_workers_for(
     if requested > 1 {
         return (requested as usize).min(8);
     }
-    if total_files < 400 && total_bytes < 64 * 1024 * 1024 {
-        return 1;
-    }
-    if usb {
-        2
-    } else if network {
-        3
-    } else {
-        std::thread::available_parallelism().map(|n| (n.get() / 2).clamp(2, 6)).unwrap_or(4)
-    }
+    let cpu_cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(8);
+    choose_auto_workers(&WorkerContext {
+        total_files,
+        total_bytes,
+        throttle,
+        cpu_cores,
+        is_network: network,
+        is_removable: usb,
+        is_usb_bus: false,
+        any_hdd: false,
+        same_disk: false,
+        slow_health: false,
+    })
 }
 
 /// Files recovered by a retry attempt = previous failures minus remaining ones.
@@ -563,13 +640,141 @@ mod tests {
             8,
             "clamped"
         );
-        // Auto: medium caps.
+        // Auto: medium caps (big_bytes/big_files = ~400 KB avg -> medium).
         assert_eq!(resolve_workers_for(0, "copy", 0, 5, big_files, big_bytes, true, false), 2);
-        assert_eq!(resolve_workers_for(0, "copy", 0, 5, big_files, big_bytes, false, true), 3);
+        assert_eq!(resolve_workers_for(0, "copy", 0, 5, big_files, big_bytes, false, true), 4);
         let w = resolve_workers_for(0, "copy", 0, 5, big_files, big_bytes, false, false);
         assert!((2..=6).contains(&w));
         // Auto skips small jobs entirely.
         assert_eq!(resolve_workers_for(0, "copy", 0, 5, 10, 1024, false, false), 1);
+    }
+
+    #[test]
+    fn choose_auto_workers_covers_full_10_row_matrix() {
+        let base = WorkerContext {
+            total_files: 2_000,
+            total_bytes: 100 * 1024 * 1024, // 50 KB avg
+            throttle: 0,
+            cpu_cores: 16,
+            is_network: false,
+            is_removable: false,
+            is_usb_bus: false,
+            any_hdd: false,
+            same_disk: false,
+            slow_health: false,
+        };
+        // Row 1: throttle
+        assert_eq!(
+            choose_auto_workers_with_reason(&WorkerContext { throttle: 5, ..base }),
+            (1, "throttle")
+        );
+        // Row 2: empty (no div-by-zero) & tiny job
+        assert_eq!(
+            choose_auto_workers_with_reason(&WorkerContext {
+                total_files: 0,
+                total_bytes: 0,
+                ..base
+            }),
+            (1, "small_job")
+        );
+        assert_eq!(
+            choose_auto_workers_with_reason(&WorkerContext {
+                total_files: 199,
+                total_bytes: 63 * 1024 * 1024,
+                ..base
+            }),
+            (1, "small_job")
+        );
+        // Row 3: large sequential avg >= 128 MB
+        assert_eq!(
+            choose_auto_workers_with_reason(&WorkerContext {
+                total_files: 4,
+                total_bytes: 512 * 1024 * 1024,
+                ..base
+            }),
+            (1, "large_sequential")
+        );
+        // Row 4: removable, HDD, slow health
+        assert_eq!(
+            choose_auto_workers_with_reason(&WorkerContext { is_removable: true, ..base }),
+            (2, "removable")
+        );
+        assert_eq!(
+            choose_auto_workers_with_reason(&WorkerContext { any_hdd: true, ..base }),
+            (2, "hdd")
+        );
+        assert_eq!(
+            choose_auto_workers_with_reason(&WorkerContext { slow_health: true, ..base }),
+            (2, "slow_health")
+        );
+        // Row 5: network small vs larger
+        assert_eq!(
+            choose_auto_workers_with_reason(&WorkerContext { is_network: true, ..base }),
+            (4, "network_small")
+        );
+        assert_eq!(
+            choose_auto_workers_with_reason(&WorkerContext {
+                is_network: true,
+                total_files: 200,
+                total_bytes: 400 * 1024 * 1024, // 2 MB avg
+                ..base
+            }),
+            (3, "network")
+        );
+        // Row 6: external USB SSD
+        assert_eq!(
+            choose_auto_workers_with_reason(&WorkerContext { is_usb_bus: true, ..base }),
+            (4, "usb_ssd")
+        );
+        // Row 7: same physical disk small vs large
+        assert_eq!(
+            choose_auto_workers_with_reason(&WorkerContext { same_disk: true, ..base }),
+            (4, "same_disk")
+        );
+        assert_eq!(
+            choose_auto_workers_with_reason(&WorkerContext {
+                same_disk: true,
+                total_files: 50,
+                total_bytes: 1000 * 1024 * 1024, // 20 MB avg
+                ..base
+            }),
+            (2, "same_disk_large")
+        );
+        // Row 8: cross-drive NVMe small files on 8+ vs 4 cores
+        assert_eq!(choose_auto_workers_with_reason(&base), (8, "nvme_small"));
+        assert_eq!(
+            choose_auto_workers_with_reason(&WorkerContext { cpu_cores: 4, ..base }),
+            (2, "nvme_medium")
+        );
+        // Row 9: cross-drive NVMe medium files (256 KB .. < 1 MB avg)
+        assert_eq!(
+            choose_auto_workers_with_reason(&WorkerContext {
+                total_files: 1_000,
+                total_bytes: 512 * 1024 * 1024, // 512 KB avg
+                cpu_cores: 16,
+                ..base
+            }),
+            (6, "nvme_medium")
+        );
+        assert_eq!(
+            choose_auto_workers_with_reason(&WorkerContext {
+                total_files: 1_000,
+                total_bytes: 512 * 1024 * 1024, // 512 KB avg
+                cpu_cores: 8,
+                ..base
+            }),
+            (4, "nvme_medium")
+        );
+        // Row 10: cross-drive NVMe larger files (1 MB .. < 128 MB avg)
+        assert_eq!(
+            choose_auto_workers_with_reason(&WorkerContext {
+                total_files: 200,
+                total_bytes: 1024 * 1024 * 1024, // ~5 MB avg
+                cpu_cores: 16,
+                ..base
+            }),
+            (4, "nvme_large")
+        );
     }
 
     #[test]

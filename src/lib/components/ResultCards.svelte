@@ -7,8 +7,13 @@
     sourcePath,
     destPath,
     errorLogs = [],
+    errorsTruncated = false,
+    isQueueResult = false,
     onReset,
     onUndo,
+    onOpenDest,
+    onOpenLog,
+    onRetryFailed,
     undoing = false,
   }: {
     summary: WarpSummary;
@@ -16,8 +21,13 @@
     sourcePath: string;
     destPath: string;
     errorLogs: string[];
+    errorsTruncated?: boolean;
+    isQueueResult?: boolean;
     onReset: () => void;
     onUndo?: () => void;
+    onOpenDest?: () => void;
+    onOpenLog?: () => void;
+    onRetryFailed?: () => void;
     undoing?: boolean;
   } = $props();
 </script>
@@ -35,16 +45,16 @@
           <svg width="18" height="18" viewBox="0 0 20 20" fill="none"
             ><path
               d="M6 6l8 8M14 6l-8 8"
-              stroke="#ff9f0a"
+              stroke="var(--orange)"
               stroke-width="1.8"
               stroke-linecap="round"
             /></svg
           >
         {:else if summary.failed > 0}
           <svg width="18" height="18" viewBox="0 0 20 20" fill="none"
-            ><circle cx="10" cy="10" r="7" stroke="#ff453a" stroke-width="1.5" /><path
+            ><circle cx="10" cy="10" r="7" stroke="var(--red)" stroke-width="1.5" /><path
               d="M10 6.5v4m0 2.5v.5"
-              stroke="#ff453a"
+              stroke="var(--red)"
               stroke-width="1.6"
               stroke-linecap="round"
             /></svg
@@ -53,7 +63,7 @@
           <svg width="18" height="18" viewBox="0 0 20 20" fill="none"
             ><path
               d="M5.5 10.5l3 3 6-6.5"
-              stroke="#30d158"
+              stroke="var(--green)"
               stroke-width="2"
               stroke-linecap="round"
               stroke-linejoin="round"
@@ -134,7 +144,11 @@
   {#if errorLogs.length > 0}
     <div class="logs">
       <div class="logs-head">
-        <p class="logs-title">{errorLogs.length} Error{errorLogs.length !== 1 ? "s" : ""}</p>
+        <p class="logs-title">
+          {errorsTruncated
+            ? `${errorLogs.length}+ Errors`
+            : `${errorLogs.length} Error${errorLogs.length !== 1 ? "s" : ""}`}
+        </p>
         <button
           onclick={async () => {
             try {
@@ -149,13 +163,25 @@
         {#each errorLogs as log}
           <p class="log">{log}</p>
         {/each}
+        {#if errorsTruncated}
+          <p class="log">…additional errors truncated (see %TEMP%\warp.log)</p>
+        {/if}
       </div>
       <p class="logs-hint">Log file: %TEMP%\warp.log — open with Notepad to diagnose</p>
     </div>
   {/if}
 
   <div class="result-actions">
-    {#if (mode === "move" || mode === "sync") && summary.failed === 0 && !summary.cancelled && onUndo}
+    {#if onOpenDest && destPath && !isQueueResult}
+      <button onclick={onOpenDest} class="btn btn--ghost">Open folder</button>
+    {/if}
+    {#if onOpenLog && (summary.failed > 0 || errorLogs.length > 0)}
+      <button onclick={onOpenLog} class="btn btn--ghost">Open log</button>
+    {/if}
+    {#if onRetryFailed && summary.failed > 0 && !isQueueResult && !summary.cancelled}
+      <button onclick={onRetryFailed} class="btn btn--undo">Retry failed</button>
+    {/if}
+    {#if !isQueueResult && (mode === "move" || mode === "sync") && summary.failed === 0 && !summary.cancelled && onUndo}
       <button onclick={onUndo} class="btn btn--undo" disabled={undoing}>
         {undoing ? "Undoing…" : mode === "sync" ? "Undo sync" : "Undo move"}
       </button>
@@ -406,6 +432,14 @@
   }
   .btn:hover {
     background: var(--accent-hover);
+  }
+  .btn--ghost {
+    background: var(--surface-2);
+    border: 1px solid var(--glass-border);
+    color: var(--text-primary);
+  }
+  .btn--ghost:hover {
+    background: var(--glass-hover);
   }
   .btn--undo {
     background: var(--surface-2);

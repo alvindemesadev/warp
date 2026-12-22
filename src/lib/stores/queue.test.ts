@@ -112,7 +112,7 @@ describe("QueueStore", () => {
     expect(loadQueue()).toHaveLength(0);
   });
 
-  it("stops after a cancelled job", async () => {
+  it("stops after a cancelled job and keeps cancelled + remaining jobs", async () => {
     const q = new QueueStore();
     q.add(job("C:\\a"));
     q.add(job("C:\\b"));
@@ -122,11 +122,24 @@ describe("QueueStore", () => {
       return summary(1, { cancelled: j.source === "C:\\a" });
     });
     expect(seen).toEqual(["C:\\a"]);
-    // The cancelled job is consumed; the remaining job stays for a later run.
+    // Cancelled and unrun jobs stay visible in the queue; only done jobs are auto-removed.
+    expect(q.jobs).toHaveLength(2);
+    expect(q.statuses[q.jobs[0]?.id ?? ""]).toBe("cancelled");
+    expect(q.statuses[q.jobs[1]?.id ?? ""]).toBe("pending");
+    expect(loadQueue()).toHaveLength(2);
+  });
+
+  it("removes completed jobs automatically and keeps failed jobs", async () => {
+    const q = new QueueStore();
+    q.add(job("C:\\ok"));
+    q.add(job("C:\\fail"));
+    await q.run(async (j) =>
+      j.source === "C:\\fail" ? summary(0, { failed: 1, errorCode: 8 }) : summary(1),
+    );
     expect(q.jobs).toHaveLength(1);
-    expect(q.jobs[0]?.source).toBe("C:\\b");
+    expect(q.jobs[0]?.source).toBe("C:\\fail");
+    expect(q.statuses[q.jobs[0]?.id ?? ""]).toBe("failed");
     expect(loadQueue()).toHaveLength(1);
-    expect(loadQueue()[0]?.source).toBe("C:\\b");
   });
 
   it("aggregates failures and keeps the pending jobs", async () => {

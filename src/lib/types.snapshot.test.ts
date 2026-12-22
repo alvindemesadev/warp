@@ -1,87 +1,69 @@
 import { describe, it, expect } from "vitest";
+import fs from "node:fs";
+import path from "node:path";
 
-// Snapshot the IPC contract — prevents drift between Rust (types.rs) and TS (types.ts).
-// If this test fails, the Tauri `invoke`/`emit` payloads have diverged.
+// Real IPC contract check — parses Rust `src-tauri/src/types.rs` and TypeScript
+// `src/lib/types.ts` directly so any added, removed, or renamed field fails CI.
 
-const warpProgressKeys = [
-  "percentage",
-  "currentFile",
-  "speed",
-  "filesDone",
-  "filesTotal",
-  "indeterminate",
-  "bytesPerSec",
-  "bytesDone",
-  "totalBytes",
-  "activeWorkers",
-  "shardsDone",
-  "shardsTotal",
-] as const;
+function snakeToCamel(s: string): string {
+  return s.replace(/_([a-z0-9])/g, (_, ch: string) => ch.toUpperCase());
+}
 
-const warpSummaryKeys = [
-  "totalFiles",
-  "transferred",
-  "skipped",
-  "failed",
-  "durationMs",
-  "bytesTransferred",
-  "cancelled",
-  "errorCode",
-  "errorMessage",
-  "verified",
-  "verifyMismatches",
-  "workersUsed",
-  "retriedOk",
-  "verifyMode",
-] as const;
+function parseRustStructFields(src: string, structName: string): string[] {
+  const re = new RegExp(`pub struct ${structName}\\s*\\{([\\s\\S]*?)\\n\\}`);
+  const match = re.exec(src);
+  if (!match) throw new Error(`Rust struct ${structName} not found`);
+  const body = match[1]!;
+  const fields: string[] = [];
+  for (const rawLine of body.split("\n")) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("//") || line.startsWith("#[")) continue;
+    const f = /^pub\s+([a-zA-Z0-9_]+)\s*:/.exec(line);
+    if (f) fields.push(snakeToCamel(f[1]!));
+  }
+  return fields.sort();
+}
 
-describe("IPC contract snapshot", () => {
-  it("WarpProgress keys stable", () => {
-    expect([...warpProgressKeys].sort()).toMatchInlineSnapshot(`
-      [
-        "activeWorkers",
-        "bytesDone",
-        "bytesPerSec",
-        "currentFile",
-        "filesDone",
-        "filesTotal",
-        "indeterminate",
-        "percentage",
-        "shardsDone",
-        "shardsTotal",
-        "speed",
-        "totalBytes",
-      ]
-    `);
+function parseTsTypeFields(src: string, typeName: string): string[] {
+  const re = new RegExp(`export type ${typeName}\\s*=\\s*\\{([\\s\\S]*?)\\n\\};`);
+  const match = re.exec(src);
+  if (!match) throw new Error(`TS type ${typeName} not found`);
+  const body = match[1]!;
+  const fields: string[] = [];
+  for (const rawLine of body.split("\n")) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("//") || line.startsWith("/*") || line.startsWith("*")) continue;
+    const f = /^([a-zA-Z0-9_]+)\??\s*:/.exec(line);
+    if (f) fields.push(f[1]!);
+  }
+  return fields.sort();
+}
+
+const rustSrc = fs.readFileSync(path.resolve("src-tauri/src/types.rs"), "utf8");
+const tsSrc = fs.readFileSync(path.resolve("src/lib/types.ts"), "utf8");
+
+describe("IPC contract parity (types.rs <-> types.ts)", () => {
+  it("WarpProgress matches Rust camelCase fields exactly", () => {
+    expect(parseTsTypeFields(tsSrc, "WarpProgress")).toEqual(
+      parseRustStructFields(rustSrc, "WarpProgress"),
+    );
   });
 
-  it("WarpSummary keys stable", () => {
-    expect([...warpSummaryKeys].sort()).toMatchInlineSnapshot(`
-      [
-        "bytesTransferred",
-        "cancelled",
-        "durationMs",
-        "errorCode",
-        "errorMessage",
-        "failed",
-        "retriedOk",
-        "skipped",
-        "totalFiles",
-        "transferred",
-        "verified",
-        "verifyMismatches",
-        "verifyMode",
-        "workersUsed",
-      ]
-    `);
+  it("WarpSummary matches Rust camelCase fields exactly", () => {
+    expect(parseTsTypeFields(tsSrc, "WarpSummary")).toEqual(
+      parseRustStructFields(rustSrc, "WarpSummary"),
+    );
   });
 
-  // The snapshot above is intentionally sorted. Keep the canonical order in types.ts matching Rust serde rename_all="camelCase".
-  it("has no extra/missing optional fields", () => {
-    // Optional fields must remain optional — check that we didn't accidentally make them required.
-    const optionalProgress = ["activeWorkers", "shardsDone", "shardsTotal"];
-    const optionalSummary = ["workersUsed", "retriedOk", "verifyMode"];
-    for (const k of optionalProgress) expect(warpProgressKeys).toContain(k);
-    for (const k of optionalSummary) expect(warpSummaryKeys).toContain(k);
+  it("CompareSummary matches Rust camelCase fields exactly", () => {
+    expect(parseTsTypeFields(tsSrc, "CompareSummary")).toEqual(
+      parseRustStructFields(rustSrc, "CompareSummary"),
+    );
+  });
+
+  it("PathInfo matches Rust PathMeta camelCase fields exactly", () => {
+    expect(parseTsTypeFields(tsSrc, "PathInfo")).toEqual(
+      parseRustStructFields(rustSrc, "PathMeta"),
+    );
   });
 });

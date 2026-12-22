@@ -74,12 +74,12 @@ describe("transfer store canStart", () => {
     expect(transfer.transferredFiles.length).toBeLessThanOrEqual(20);
   });
 
-  it("caps errorLogs at 500 plus truncation notice", () => {
+  it("caps errorLogs at 500 and flags truncation", () => {
     transfer.resetTransferOnly();
     for (let i = 0; i < 600; i++) {
       transfer.handleWarpError(`error ${i}`);
     }
-    expect(transfer.errorLogs.length).toBe(501);
-    expect(transfer.errorLogs[500]).toContain("truncated");
+    expect(transfer.errorLogs.length).toBe(500);
+    expect(transfer.errorsTruncated).toBe(true);
   });
 });

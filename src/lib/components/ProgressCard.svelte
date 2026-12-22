@@ -19,6 +19,7 @@
     shardsDone = 0,
     shardsTotal = 0,
     paused = false,
+    speedSamples = [],
     onTogglePause,
   }: {
     progress: number;
@@ -39,8 +40,23 @@
     shardsDone?: number;
     shardsTotal?: number;
     paused?: boolean;
+    speedSamples?: number[];
     onTogglePause?: () => void;
   } = $props();
+
+  const sparkPath = $derived.by(() => {
+    if (speedSamples.length < 2) return "";
+    const max = Math.max(...speedSamples, 1);
+    const w = 100;
+    const h = 20;
+    return speedSamples
+      .map((s, i) => {
+        const x = (i / (speedSamples.length - 1)) * w;
+        const y = h - (s / max) * (h - 2) - 1;
+        return `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`;
+      })
+      .join(" ");
+  });
 
   // Drive the bar width through a CSS custom property (set via CSSOM) instead
   // of an inline style attribute so the strict CSP (no 'unsafe-inline') holds.
@@ -81,6 +97,11 @@
       <div class="fill" bind:this={fillEl}></div>
     {/if}
   </div>
+  {#if sparkPath}
+    <svg class="sparkline" viewBox="0 0 100 20" preserveAspectRatio="none" aria-hidden="true">
+      <path d={sparkPath} fill="none" stroke="var(--accent)" stroke-width="1.4" />
+    </svg>
+  {/if}
   {#if (activeWorkers ?? 0) > 0 || paused}
     <div class="pool-line">
       {#if (activeWorkers ?? 0) > 1}
@@ -108,7 +129,7 @@
     </span>
     <div class="bottom-right">
       <span class="pct">{progress}%</span>
-      {#if onTogglePause}
+      {#if onTogglePause && ((activeWorkers ?? 0) > 1 || (shardsTotal ?? 0) > 0)}
         <button
           onclick={onTogglePause}
           class="pausebtn"
@@ -207,6 +228,12 @@
     background: linear-gradient(90deg, var(--accent), #5e5ce6, var(--accent));
     border-radius: 100px;
     transition: width 0.4s cubic-bezier(0.4, 0, 0.2, 1);
+  }
+  .sparkline {
+    width: 100%;
+    height: 20px;
+    opacity: 0.75;
+    margin-bottom: 6px;
   }
   .fill--indeterminate {
     width: 60%;

@@ -39,10 +39,39 @@ function setup(overrides: Record<string, unknown> = {}) {
 }
 
 describe("createKeyHandler", () => {
-  it("cancels an in-flight transfer on Escape", () => {
-    const { transfer, key } = setup({ isProcessing: true });
-    key("Escape");
-    expect(transfer.cancelTransfer).toHaveBeenCalledOnce();
+  it("calls requestCancel when provided and cancels directly otherwise", () => {
+    const requestCancel = vi.fn();
+    const transfer = {
+      isProcessing: true,
+      lastSummary: null,
+      canStart: true,
+      cancelTransfer: vi.fn(),
+      browseSource: vi.fn(),
+      browseDest: vi.fn(),
+    };
+    const ui = {
+      showAppearance: false,
+      showRecent: false,
+      showQueue: false,
+      showCompare: false,
+      showSyncWarning: false,
+      dropConflict: false,
+      zoomIn: vi.fn(),
+      zoomOut: vi.fn(),
+      setScale: vi.fn(),
+    };
+    const h1 = createKeyHandler(transfer as unknown as TransferStore, ui as unknown as UiStore, {
+      handleStart: vi.fn(),
+      reset: vi.fn(),
+      requestCancel,
+    });
+    h1({ key: "Escape", preventDefault: vi.fn() } as unknown as KeyboardEvent);
+    expect(requestCancel).toHaveBeenCalledOnce();
+    expect(transfer.cancelTransfer).not.toHaveBeenCalled();
+
+    const s2 = setup({ isProcessing: true });
+    s2.key("Escape");
+    expect(s2.transfer.cancelTransfer).toHaveBeenCalledOnce();
   });
 
   it("resets a completed transfer on Escape", () => {
@@ -51,26 +80,16 @@ describe("createKeyHandler", () => {
     expect(actions.reset).toHaveBeenCalledOnce();
   });
 
-  it("closes modals one at a time on Escape", () => {
-    const { ui, key } = setup();
+  it("defers Escape to ModalShell when a modal is open", () => {
+    const { ui, actions, transfer, key } = setup({
+      isProcessing: true,
+      lastSummary: { transferred: 1 },
+    });
     ui.showAppearance = true;
     key("Escape");
-    expect(ui.showAppearance).toBe(false);
-    ui.showRecent = true;
-    key("Escape");
-    expect(ui.showRecent).toBe(false);
-    ui.showQueue = true;
-    key("Escape");
-    expect(ui.showQueue).toBe(false);
-    ui.showCompare = true;
-    key("Escape");
-    expect(ui.showCompare).toBe(false);
-    ui.showSyncWarning = true;
-    key("Escape");
-    expect(ui.showSyncWarning).toBe(false);
-    ui.dropConflict = "source";
-    key("Escape");
-    expect(ui.dropConflict).toBe(false);
+    expect(transfer.cancelTransfer).not.toHaveBeenCalled();
+    expect(actions.reset).not.toHaveBeenCalled();
+    expect(ui.showAppearance).toBe(true);
   });
 
   it("browses source and destination with Ctrl/Cmd+O and Shift+O", () => {
@@ -83,25 +102,42 @@ describe("createKeyHandler", () => {
     expect(transfer.browseSource).toHaveBeenCalledOnce();
   });
 
-  it("handles zoom shortcuts and scale reset", () => {
+  it("ignores zoom shortcuts because interface size is locked to normal", () => {
     const { ui, key } = setup();
     key("=", { ctrlKey: true });
     key("+", { metaKey: true });
-    expect(ui.zoomIn).toHaveBeenCalledTimes(2);
     key("-", { ctrlKey: true });
     key("_", { metaKey: true });
-    expect(ui.zoomOut).toHaveBeenCalledTimes(2);
     key("0", { ctrlKey: true });
-    expect(ui.setScale).toHaveBeenCalledWith(1.0);
+    expect(ui.zoomIn).not.toHaveBeenCalled();
+    expect(ui.zoomOut).not.toHaveBeenCalled();
+    expect(ui.setScale).not.toHaveBeenCalled();
   });
 
   it("starts on Enter only when eligible and no modal is open", () => {
     const { actions, ui, key } = setup();
     key("Enter");
     expect(actions.handleStart).toHaveBeenCalledOnce();
-    ui.showSyncWarning = true;
-    key("Enter");
+    for (const flag of [
+      "showSyncWarning",
+      "showAppearance",
+      "showRecent",
+      "showQueue",
+      "dropConflict",
+    ]) {
+      ui[flag] = true;
+      key("Enter");
+      ui[flag] = false;
+    }
     expect(actions.handleStart).toHaveBeenCalledOnce();
+  });
+
+  it("ignores Enter when focused inside an interactive control", () => {
+    const { actions, key } = setup();
+    for (const tagName of ["INPUT", "TEXTAREA", "SELECT", "BUTTON", "A"]) {
+      key("Enter", { target: { tagName } as unknown as EventTarget });
+    }
+    expect(actions.handleStart).not.toHaveBeenCalled();
   });
 
   it("ignores Enter when the transfer cannot start", () => {

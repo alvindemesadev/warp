@@ -1,5 +1,14 @@
 <script lang="ts">
+  import ModalShell from "./ModalShell.svelte";
   import { ui } from "$lib/stores/ui.svelte";
+  import { getNotifyPref, setNotifyPref, type NotifyPref } from "$lib/storage";
+
+  let notifyPref = $state<NotifyPref>(getNotifyPref());
+
+  function chooseNotify(p: NotifyPref) {
+    notifyPref = p;
+    setNotifyPref(p);
+  }
 
   let {
     onClose,
@@ -8,8 +17,7 @@
   } = $props();
 </script>
 
-<div class="overlay" role="dialog" aria-modal="true" aria-label="Appearance settings" tabindex="-1">
-  <button type="button" aria-label="Dismiss" onclick={onClose} class="backdrop"></button>
+<ModalShell ariaLabel="Appearance settings" variant="popover" zIndex={100} onDismiss={onClose}>
   <div class="panel animate-pop-in">
     <div class="head">
       <div class="head-left">
@@ -59,44 +67,26 @@
         </div>
       </div>
 
-      <!-- Size group -->
+      <!-- Notifications group -->
       <div class="section">
-        <span class="section-label">Interface Size</span>
-        <div class="seg" role="group" aria-label="Interface scaling size">
-          {#each [{ v: 1.0, label: "Normal" }, { v: 1.1, label: "Medium" }, { v: 1.15, label: "Large" }] as s}
+        <span class="section-label">Notifications</span>
+        <div class="seg" role="group" aria-label="Transfer completion notifications">
+          {#each [{ v: "ask", label: "Ask" }, { v: "always", label: "Always" }, { v: "never", label: "Off" }] as n}
             <button
               class="seg-btn"
-              class:on={Math.abs(ui.scale - s.v) < 0.03}
-              onclick={() => ui.setScale(s.v)}
+              class:on={notifyPref === n.v}
+              onclick={() => chooseNotify(n.v as NotifyPref)}
             >
-              {s.label}
+              {n.label}
             </button>
           {/each}
         </div>
       </div>
     </div>
   </div>
-</div>
+</ModalShell>
 
 <style>
-  .overlay {
-    position: fixed;
-    inset: 0;
-    z-index: 100;
-    display: flex;
-    align-items: flex-start;
-    justify-content: flex-end;
-  }
-  .backdrop {
-    position: fixed;
-    inset: 0;
-    border: none;
-    padding: 0;
-    margin: 0;
-    background: rgba(0, 0, 0, 0.45);
-    backdrop-filter: blur(4px);
-    cursor: default;
-  }
   .panel {
     position: fixed;
     top: 50px;

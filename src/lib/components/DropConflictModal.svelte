@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ModalShell from "./ModalShell.svelte";
   import { basename } from "$lib/format";
   let {
     pendingPath,
@@ -8,46 +9,30 @@
     $props();
 </script>
 
-<div class="overlay" role="dialog" aria-modal="true" aria-label="Replace which slot?" tabindex="-1">
-  <button type="button" aria-label="Dismiss" onclick={onCancel} class="overlay-backdrop"></button>
+<ModalShell ariaLabel="Replace which slot?" variant="center" zIndex={200} onDismiss={onCancel}>
   <div class="modal">
     <p class="title">Replace which slot?</p>
-    <p class="sub">{basename(pendingPath)}</p>
+    <p class="sub" title={pendingPath}>
+      <strong>{basename(pendingPath)}</strong>
+      <span class="full-path">{pendingPath}</span>
+    </p>
     <div class="actions">
       <button onclick={() => onPick("source")} class="btn btn--source">← Source</button>
       <button onclick={() => onPick("dest")} class="btn btn--dest">Destination →</button>
     </div>
   </div>
-</div>
+</ModalShell>
 
 <style>
-  .overlay {
-    position: fixed;
-    inset: 0;
-    z-index: 200;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 24px;
-  }
-  .overlay-backdrop {
-    position: fixed;
-    inset: 0;
-    border: none;
-    padding: 0;
-    margin: 0;
-    background: rgba(0, 0, 0, 0.45);
-    backdrop-filter: blur(6px);
-    cursor: default;
-  }
   .modal {
     position: relative;
+    z-index: 1;
     background: var(--modal-bg);
     border: 1px solid var(--modal-border);
     box-shadow: var(--modal-shadow);
     border-radius: 18px;
     padding: 22px;
-    max-width: 320px;
+    max-width: 340px;
     width: 100%;
   }
   .title {
@@ -60,6 +45,15 @@
     font-size: 11px;
     color: var(--text-secondary);
     margin: 0 0 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .full-path {
+    font-family: monospace;
+    font-size: 10px;
+    overflow-wrap: anywhere;
+    opacity: 0.85;
   }
   .actions {
     display: flex;

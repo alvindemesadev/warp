@@ -3,7 +3,12 @@
 // Extracted from +page.svelte:32-... for Phase 2.
 
 import { basename } from "$lib/format";
-import { loadRecent as loadRecentEntries, saveRecentEntries as persistRecent } from "$lib/storage";
+import {
+  loadRecent as loadRecentEntries,
+  saveRecentEntries as persistRecent,
+  loadPrefs,
+  savePrefs,
+} from "$lib/storage";
 import { emptyErrorSummary } from "$lib/transfer";
 import { notifyTransferDone } from "$lib/services/notify";
 import type {
@@ -59,6 +64,8 @@ export class TransferStore {
   shardsTotal = $state(0);
   paused = $state(false);
   slowDrive = $state(false);
+  slowDriveLabel = $state("");
+  speedSamples = $state<number[]>([]);
 
   isProcessing = $state(false);
   isScanning = $state(false);
@@ -67,6 +74,8 @@ export class TransferStore {
   isIndeterminate = $state(false);
   lastSummary = $state<WarpSummary | null>(null);
   errorLogs = $state<string[]>([]);
+  failedFiles = $state<string[]>([]);
+  errorsTruncated = $state(false);
   recentTransfers = $state<RecentEntry[]>([]);
 
   _runId = 0;
@@ -121,11 +130,15 @@ export class TransferStore {
     this.isIndeterminate = false;
     this.lastSummary = null;
     this.errorLogs = [];
+    this.failedFiles = [];
+    this.errorsTruncated = false;
     this.paused = false;
     this.slowDrive = false;
+    this.slowDriveLabel = "";
     this.liveWorkers = 0;
     this.shardsDone = 0;
     this.shardsTotal = 0;
+    this.speedSamples = [];
   }
 
   async setSource(p: string) {
@@ -138,18 +151,15 @@ export class TransferStore {
     }
     this.isScanning = true;
     try {
-      const info = await getPathInfo(p);
+      const info = await getPathInfo(p, "source", scanId);
       if (scanId !== this._srcScanId) return;
       this.sourceInfo = info;
-      if (this.workers !== 0 && (info.removable || p.startsWith("\\\\"))) {
-        this.workers = 0;
+      if (info.isFile && this.mode === "sync") {
+        this.mode = "copy";
       }
     } catch {
       if (scanId !== this._srcScanId) return;
       this.sourceInfo = null;
-      if (this.workers !== 0 && p.startsWith("\\\\")) {
-        this.workers = 0;
-      }
     }
     if (scanId === this._srcScanId) this.isScanning = false;
   }
@@ -161,22 +171,17 @@ export class TransferStore {
     if (!p) {
       this.isScanningDest = false;
       this.slowDrive = false;
+      this.slowDriveLabel = "";
       return;
     }
     this.isScanningDest = true;
     try {
-      const info = await getPathInfo(p);
+      const info = await getPathInfo(p, "dest", scanId);
       if (scanId !== this._dstScanId) return;
       this.destInfo = info;
-      if (this.workers !== 0 && (info.removable || p.startsWith("\\\\"))) {
-        this.workers = 0;
-      }
     } catch {
       if (scanId !== this._dstScanId) return;
       this.destInfo = null;
-      if (this.workers !== 0 && p.startsWith("\\\\")) {
-        this.workers = 0;
-      }
     }
     // Preview the same health probe the transfer engine uses, so a slow
     // destination is visible before the job starts as well as during it.
@@ -184,9 +189,11 @@ export class TransferStore {
       const mbps = await checkHealth(p);
       if (scanId !== this._dstScanId) return;
       this.slowDrive = mbps !== null && mbps < 10;
+      this.slowDriveLabel = this.slowDrive ? this.destInfo?.drive || p : "";
     } catch {
       if (scanId !== this._dstScanId) return;
       this.slowDrive = false;
+      this.slowDriveLabel = "";
     }
     if (scanId === this._dstScanId) this.isScanningDest = false;
   }
@@ -236,6 +243,9 @@ export class TransferStore {
     if (currentName && this.transferredFiles[0] !== currentName) {
       this.transferredFiles = [currentName, ...this.transferredFiles].slice(0, 20);
     }
+    if (payload.bytesPerSec > 0) {
+      this.speedSamples = [...this.speedSamples.slice(-29), payload.bytesPerSec];
+    }
     if (!payload.indeterminate && payload.bytesPerSec > 0 && payload.totalBytes > 0) {
       const remaining = Math.max(0, payload.totalBytes - payload.bytesDone);
       this.etaSeconds = Math.round(remaining / payload.bytesPerSec);
@@ -247,8 +257,14 @@ export class TransferStore {
   handleWarpError(payload: string) {
     if (this.errorLogs.length < 500) {
       this.errorLogs.push(payload);
-    } else if (this.errorLogs.length === 500) {
-      this.errorLogs.push("…additional errors truncated (see %TEMP%\\warp.log)");
+    } else {
+      this.errorsTruncated = true;
+    }
+  }
+
+  handleFailedFile(path: string) {
+    if (path && !this.failedFiles.includes(path) && this.failedFiles.length < 500) {
+      this.failedFiles.push(path);
     }
   }
 
@@ -257,12 +273,42 @@ export class TransferStore {
     this.currentFile = "Verifying...";
   }
 
-  handleHealthWarning(slow: boolean) {
+  handleHealthWarning(slow: boolean, target?: string) {
     this.slowDrive = slow;
+    this.slowDriveLabel = slow ? target || this.destInfo?.drive || this.destPath : "";
   }
 
   initFromStorage() {
     this.recentTransfers = loadRecentEntries();
+    const prefs = loadPrefs();
+    // Always reset mode to Copy on fresh launch so Sync is never armed by accident.
+    this.mode = "copy";
+    if (prefs.conflict) this.conflict = prefs.conflict;
+    if (prefs.folderMode) this.folderMode = prefs.folderMode;
+    if (prefs.verify !== undefined) this.verify = prefs.verify;
+    // Verify UI is now a single On/Off toggle backed by SHA-256 hash verification.
+    this.verifyMode = "hash";
+    // Smart auto-workers: always let the backend pick optimal workers per job.
+    this.workers = 0;
+    // Max speed limit removed: always run at maximum unlimited speed.
+    this.throttle = 0;
+    this.customSpeed = false;
+    if (prefs.filter !== undefined) this.filter = prefs.filter;
+  }
+
+  persistPrefs() {
+    savePrefs({
+      mode: this.mode,
+      conflict: this.conflict,
+      folderMode: this.folderMode,
+      verify: this.verify,
+      verifyMode: this.verifyMode,
+      workers: this.workers,
+      throttle: this.throttle,
+      customSpeed: this.customSpeed,
+      customSpeedValue: this.customSpeedValue,
+      filter: this.filter,
+    });
   }
 
   saveRecent(entry: RecentEntry) {
@@ -297,11 +343,13 @@ export class TransferStore {
     this.currentFile = "Scanning...";
     this.lastSummary = null;
     this.errorLogs = [];
+    this.failedFiles = [];
+    this.errorsTruncated = false;
     this.paused = false;
-    this.slowDrive = false;
     this.liveWorkers = 0;
     this.shardsDone = 0;
     this.shardsTotal = 0;
+    this.speedSamples = [];
     try {
       const s = await warpFileOp({
         source: this.sourcePath,
@@ -309,10 +357,10 @@ export class TransferStore {
         mode: this.mode,
         conflict: this.conflict,
         folderMode: this.folderMode,
-        throttle: this.throttle,
+        throttle: 0,
         verify: this.verify,
         verifyMode: this.verifyMode,
-        workers: this.workers,
+        workers: 0,
         filter: this.filter || undefined,
       });
       if (id !== this._runId) return;
@@ -386,10 +434,10 @@ export class TransferStore {
       mode: this.mode,
       conflict: this.conflict,
       folderMode: this.folderMode,
-      throttle: this.throttle,
+      throttle: 0,
       verify: this.verify,
       verifyMode: this.verifyMode,
-      workers: this.workers,
+      workers: 0,
       filter: this.filter || undefined,
     };
   }

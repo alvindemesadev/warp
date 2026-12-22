@@ -1,101 +1,126 @@
-// Storage helpers with validation — never trust localStorage.
-// Corrupt JSON or old schema should not crash the app; we clear the bad key and return fallback.
-// Types live in ./types (single source of truth); re-exported for compat.
-// Phase 2.4: zod schemas + versioned persistence `{ v: 1, data: [...] }` with backwards compat.
+// Storage helpers with runtime validation — never trust localStorage.
+// Corrupt JSON or old schema is cleared cleanly and returns fallback.
+// Lightweight manual type guards replace zod (~60 KB smaller client bundle).
 
-import { z } from "zod";
-import type { Mode, Conflict, RecentEntry, QueueJob } from "./types";
+import type { Mode, Conflict, FolderMode, VerifyMode, RecentEntry, QueueJob } from "./types";
 
 export type { Mode, Conflict, RecentEntry, QueueJob };
 
 const STORAGE_VERSION = 1;
 
-const ModeSchema = z.enum(["copy", "move", "sync"]);
+export type UserPrefs = {
+  mode: Mode;
+  conflict: Conflict;
+  folderMode: FolderMode;
+  verify: boolean;
+  verifyMode: VerifyMode;
+  workers: number;
+  throttle: number;
+  customSpeed: boolean;
+  customSpeedValue: number;
+  filter: string;
+};
 
-const RecentEntrySchema = z.object({
-  source: z.string(),
-  dest: z.string(),
-  mode: ModeSchema,
-  transferred: z.number().finite(),
-  bytes: z.number().finite(),
-  duration_ms: z.number().finite(),
-  timestamp: z.number().finite(),
-});
+function isFiniteNumber(v: unknown): v is number {
+  return typeof v === "number" && Number.isFinite(v);
+}
 
-const QueueJobSchema = z.object({
-  id: z.string(),
-  source: z.string().min(1),
-  dest: z.string().min(1),
-  mode: ModeSchema,
-  conflict: z.enum(["overwrite", "skip"]),
-  folderMode: z.enum(["into", "merge"]),
-  throttle: z.number().finite().min(0).max(500),
-  verify: z.boolean(),
-  verifyMode: z.enum(["structural", "hash"]),
-  workers: z.number().int().min(0).max(8).optional(),
-  filter: z.string().optional(),
-});
+function isMode(v: unknown): v is Mode {
+  return v === "copy" || v === "move" || v === "sync";
+}
+
+function isConflict(v: unknown): v is Conflict {
+  return v === "overwrite" || v === "skip";
+}
+
+function isFolderMode(v: unknown): v is FolderMode {
+  return v === "into" || v === "merge";
+}
+
+function isVerifyMode(v: unknown): v is VerifyMode {
+  return v === "structural" || v === "hash";
+}
 
 export function isValidQueueJob(v: unknown): v is QueueJob {
-  return QueueJobSchema.safeParse(v).success;
-}
-
-export function isValidRecentEntry(v: unknown): v is RecentEntry {
-  return RecentEntrySchema.safeParse(v).success;
-}
-
-function unwrapVersioned<T>(parsed: unknown, validate: (v: unknown) => boolean): T[] {
-  if (Array.isArray(parsed)) return parsed.filter(validate) as T[];
-  if (
-    parsed &&
-    typeof parsed === "object" &&
-    "v" in (parsed as Record<string, unknown>) &&
-    "data" in (parsed as Record<string, unknown>)
-  ) {
-    const o = parsed as Record<string, unknown>;
-    if (o["v"] === STORAGE_VERSION && Array.isArray(o["data"])) {
-      return (o["data"] as unknown[]).filter(validate) as T[];
-    }
-    // Unknown version — treat as corrupt, caller will clear
-    return [];
-  }
-  return [];
-}
-
-function isVersionedArray(parsed: unknown): boolean {
+  if (!v || typeof v !== "object") return false;
+  const o = v as Record<string, unknown>;
   return (
-    !!parsed &&
-    typeof parsed === "object" &&
-    "v" in (parsed as Record<string, unknown>) &&
-    "data" in (parsed as Record<string, unknown>)
+    typeof o["id"] === "string" &&
+    typeof o["source"] === "string" &&
+    o["source"].length > 0 &&
+    typeof o["dest"] === "string" &&
+    o["dest"].length > 0 &&
+    isMode(o["mode"]) &&
+    isConflict(o["conflict"]) &&
+    isFolderMode(o["folderMode"]) &&
+    isFiniteNumber(o["throttle"]) &&
+    o["throttle"] >= 0 &&
+    o["throttle"] <= 500 &&
+    typeof o["verify"] === "boolean" &&
+    isVerifyMode(o["verifyMode"]) &&
+    (o["workers"] === undefined ||
+      (isFiniteNumber(o["workers"]) &&
+        Number.isInteger(o["workers"]) &&
+        o["workers"] >= 0 &&
+        o["workers"] <= 8)) &&
+    (o["filter"] === undefined || typeof o["filter"] === "string")
   );
 }
 
-export function loadRecent(): RecentEntry[] {
+export function isValidRecentEntry(v: unknown): v is RecentEntry {
+  if (!v || typeof v !== "object") return false;
+  const o = v as Record<string, unknown>;
+  return (
+    typeof o["source"] === "string" &&
+    typeof o["dest"] === "string" &&
+    isMode(o["mode"]) &&
+    isFiniteNumber(o["transferred"]) &&
+    isFiniteNumber(o["bytes"]) &&
+    isFiniteNumber(o["duration_ms"]) &&
+    isFiniteNumber(o["timestamp"])
+  );
+}
+
+function isVersionedArray(parsed: unknown): parsed is { v: unknown; data: unknown } {
+  return !!parsed && typeof parsed === "object" && "v" in parsed && "data" in parsed;
+}
+
+function loadVersionedList<T>(key: string, validate: (v: unknown) => v is T): T[] {
   try {
-    const raw = localStorage.getItem("warp-recent");
+    const raw = localStorage.getItem(key);
     if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    const valid = unwrapVersioned<RecentEntry>(parsed, isValidRecentEntry);
-    if (valid.length === 0) {
-      const wasArray = Array.isArray(parsed);
-      const wasVersioned = isVersionedArray(parsed);
-      const hadItems = wasArray
-        ? parsed.length > 0
-        : wasVersioned
-          ? ((parsed as { data: unknown[] }).data?.length ?? 0) > 0
-          : false;
-      if (hadItems) localStorage.removeItem("warp-recent");
+    const parsed: unknown = JSON.parse(raw);
+
+    let items: unknown[] | null = null;
+    if (Array.isArray(parsed)) {
+      items = parsed;
+    } else if (isVersionedArray(parsed)) {
+      if (parsed.v === STORAGE_VERSION && Array.isArray(parsed.data)) {
+        items = parsed.data;
+      } else {
+        localStorage.removeItem(key);
+        return [];
+      }
+    } else {
+      localStorage.removeItem(key);
+      return [];
     }
-    if (!Array.isArray(parsed) && !isVersionedArray(parsed))
-      throw new Error("not array nor versioned");
+
+    const valid = items.filter(validate);
+    if (valid.length === 0 && items.length > 0) {
+      localStorage.removeItem(key);
+    }
     return valid;
   } catch {
     try {
-      localStorage.removeItem("warp-recent");
+      localStorage.removeItem(key);
     } catch {}
     return [];
   }
+}
+
+export function loadRecent(): RecentEntry[] {
+  return loadVersionedList("warp-recent", isValidRecentEntry);
 }
 
 export function saveRecentEntries(entries: RecentEntry[]): void {
@@ -105,34 +130,49 @@ export function saveRecentEntries(entries: RecentEntry[]): void {
 }
 
 export function loadQueue(): QueueJob[] {
-  try {
-    const raw = localStorage.getItem("warp-queue");
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    const valid = unwrapVersioned<QueueJob>(parsed, isValidQueueJob);
-    if (valid.length === 0) {
-      const wasArray = Array.isArray(parsed);
-      const wasVersioned = isVersionedArray(parsed);
-      const hadItems = wasArray
-        ? parsed.length > 0
-        : wasVersioned
-          ? ((parsed as { data: unknown[] }).data?.length ?? 0) > 0
-          : false;
-      if (hadItems) localStorage.removeItem("warp-queue");
-    }
-    if (!Array.isArray(parsed) && !isVersionedArray(parsed)) throw new Error("not versioned");
-    return valid;
-  } catch {
-    try {
-      localStorage.removeItem("warp-queue");
-    } catch {}
-    return [];
-  }
+  return loadVersionedList("warp-queue", isValidQueueJob);
 }
 
 export function saveQueue(jobs: QueueJob[]): void {
   try {
     localStorage.setItem("warp-queue", JSON.stringify({ v: STORAGE_VERSION, data: jobs }));
+  } catch {}
+}
+
+export function loadPrefs(): Partial<UserPrefs> {
+  try {
+    const raw = localStorage.getItem("warp-prefs");
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return {};
+    const o = parsed as Record<string, unknown>;
+    const out: Partial<UserPrefs> = {};
+    if (isMode(o["mode"])) out.mode = o["mode"];
+    if (isConflict(o["conflict"])) out.conflict = o["conflict"];
+    if (isFolderMode(o["folderMode"])) out.folderMode = o["folderMode"];
+    if (typeof o["verify"] === "boolean") out.verify = o["verify"];
+    if (isVerifyMode(o["verifyMode"])) out.verifyMode = o["verifyMode"];
+    if (isFiniteNumber(o["workers"]) && Number.isInteger(o["workers"])) {
+      out.workers = Math.min(8, Math.max(0, o["workers"]));
+    }
+    if (isFiniteNumber(o["throttle"])) out.throttle = normalizeThrottle(o["throttle"]);
+    if (typeof o["customSpeed"] === "boolean") out.customSpeed = o["customSpeed"];
+    if (isFiniteNumber(o["customSpeedValue"])) {
+      out.customSpeedValue = Math.min(500, Math.max(1, Math.round(o["customSpeedValue"])));
+    }
+    if (typeof o["filter"] === "string") out.filter = o["filter"].slice(0, 500);
+    return out;
+  } catch {
+    try {
+      localStorage.removeItem("warp-prefs");
+    } catch {}
+    return {};
+  }
+}
+
+export function savePrefs(prefs: UserPrefs): void {
+  try {
+    localStorage.setItem("warp-prefs", JSON.stringify(prefs));
   } catch {}
 }
 

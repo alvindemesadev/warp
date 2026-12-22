@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ModalShell from "./ModalShell.svelte";
   // `phase` (not `state`) — a prop named `state` collides with the $state rune.
   let {
     version = "",
@@ -18,36 +19,35 @@
     onInstall: () => void;
   } = $props();
 
-  // Bar width via a CSS custom property (CSSOM) — keeps the strict CSP intact.
+  // Bar scale via a CSS custom property (CSSOM) — GPU-composited and keeps strict CSP intact.
   let fillEl = $state<HTMLDivElement | null>(null);
   $effect(() => {
-    if (progress > 0) fillEl?.style.setProperty("--p", `${progress}%`);
+    const ratio = Math.min(1, Math.max(0, progress / 100));
+    fillEl?.style.setProperty("--p", String(ratio));
   });
 </script>
 
-<div class="overlay" role="dialog" aria-modal="true" aria-label="Update available" tabindex="-1">
-  <button
-    type="button"
-    aria-label="Dismiss"
-    onclick={() => {
-      if (phase !== "downloading" && phase !== "installing") onDismiss();
-    }}
-    class="overlay-backdrop"
-  ></button>
+<ModalShell
+  ariaLabel="Update available"
+  variant="center"
+  zIndex={200}
+  dismissible={phase !== "downloading" && phase !== "installing"}
+  {onDismiss}
+>
   <div class="modal">
     <div class="head">
       <div class="icon">
         <svg width="18" height="18" viewBox="0 0 20 20" fill="none">
           <path
             d="M10 3v10m0 0l-4-4m4 4l4-4"
-            stroke="#0a84ff"
+            stroke="var(--accent)"
             stroke-width="1.7"
             stroke-linecap="round"
             stroke-linejoin="round"
           />
           <path
             d="M3.5 14.5v1a2 2 0 002 2h9a2 2 0 002-2v-1"
-            stroke="#0a84ff"
+            stroke="var(--accent)"
             stroke-width="1.7"
             stroke-linecap="round"
           />
@@ -71,18 +71,27 @@
 
     {#if phase === "downloading"}
       <div class="dl">
-        <div class="bar">
+        <div
+          class="bar"
+          role="progressbar"
+          aria-label="Update download progress"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={progress > 0 ? progress : undefined}
+        >
           {#if progress === 0}
             <div class="fill fill--indet"></div>
           {:else}
             <div class="fill" bind:this={fillEl}></div>
           {/if}
         </div>
-        <p class="dl-label">{progress > 0 ? `${progress}%` : "Downloading installer..."}</p>
+        <p class="dl-label" role="status" aria-live="polite">
+          {progress > 0 ? `${progress}%` : "Downloading installer..."}
+        </p>
       </div>
     {:else if phase === "installing"}
-      <div class="installed">
-        <div class="spinner"></div>
+      <div class="installed" role="status" aria-live="polite">
+        <div class="spinner" aria-hidden="true"></div>
         <p class="installed-text">Installed — Warp will restart to finish the update.</p>
       </div>
     {/if}
@@ -98,30 +107,12 @@
       </div>
     {/if}
   </div>
-</div>
+</ModalShell>
 
 <style>
-  .overlay {
-    position: fixed;
-    inset: 0;
-    z-index: 200;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 24px;
-  }
-  .overlay-backdrop {
-    position: fixed;
-    inset: 0;
-    border: none;
-    padding: 0;
-    margin: 0;
-    background: rgba(0, 0, 0, 0.45);
-    backdrop-filter: blur(6px);
-    cursor: default;
-  }
   .modal {
     position: relative;
+    z-index: 1;
     background: var(--modal-bg);
     border: 1px solid var(--modal-border);
     box-shadow: var(--modal-shadow);
@@ -189,24 +180,28 @@
   }
   .fill {
     height: 100%;
-    width: var(--p, 0%);
+    width: 100%;
     background: linear-gradient(90deg, var(--accent), #5e5ce6);
     border-radius: 100px;
-    transition: width 0.45s cubic-bezier(0.4, 0, 0.2, 1);
+    transform-origin: left center;
+    transform: scaleX(var(--p, 0));
+    transition: transform 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+    will-change: transform;
   }
   .fill--indet {
-    width: 42% !important;
-    animation: dl-indeterminate 1.1s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+    width: 38%;
+    transform: translateX(-100%);
+    animation: dl-indeterminate 1.8s cubic-bezier(0.4, 0, 0.2, 1) infinite;
   }
   @keyframes dl-indeterminate {
     0% {
-      transform: translateX(-110%);
+      transform: translateX(-100%) scaleX(0.75);
     }
     50% {
-      transform: translateX(120%);
+      transform: translateX(90%) scaleX(1.25);
     }
     100% {
-      transform: translateX(-110%);
+      transform: translateX(265%) scaleX(0.75);
     }
   }
   .dl-label {
@@ -214,6 +209,7 @@
     color: var(--text-secondary);
     margin: 7px 0 0;
     text-align: center;
+    font-variant-numeric: tabular-nums;
   }
   .installed {
     display: flex;
@@ -274,5 +270,20 @@
   }
   .btn--primary:hover {
     background: var(--accent-hover);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .fill {
+      transition: none;
+    }
+    .fill--indet {
+      animation: none;
+      width: 100%;
+      transform: none;
+      opacity: 0.65;
+    }
+    .spinner {
+      animation: none;
+      border-color: var(--green);
+    }
   }
 </style>

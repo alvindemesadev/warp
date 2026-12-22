@@ -8,14 +8,34 @@
 // honest, testable, and already used by engine_native + parallel coordinator.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
+
+/// Poison-safe generic mutex lock helper used across backend modules.
+pub(crate) fn lock_unpoison<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 /// Poison-safe map lock — a panic in another thread must not brick cancel.
 pub(crate) fn lock_children(
     m: &Mutex<HashMap<u64, std::process::Child>>,
 ) -> std::sync::MutexGuard<'_, HashMap<u64, std::process::Child>> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
+    lock_unpoison(m)
+}
+
+/// Tracks latest `get_path_info` scan generation per slot so superseded walks bail early.
+#[derive(Default)]
+pub struct ScanTokens {
+    src: AtomicU64,
+    dst: AtomicU64,
+}
+
+impl ScanTokens {
+    pub fn bump(&self, slot: &str, scan_id: u64) -> &AtomicU64 {
+        let target = if slot == "dest" { &self.dst } else { &self.src };
+        target.store(scan_id, Ordering::Relaxed);
+        target
+    }
 }
 
 /// Shared transfer control: every live robocopy child (one for the sequential

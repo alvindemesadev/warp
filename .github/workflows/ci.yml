@@ -73,7 +73,14 @@ jobs:
         run: npm audit --omit=dev --audit-level=high
 
       - name: Cargo audit
+        continue-on-error: true
         run: |
-          cargo install cargo-audit --locked || true
-          cargo audit --deny warnings || echo "cargo audit found advisories (see logs)"
+          cargo install cargo-audit --locked
+          cargo audit --deny warnings
         shell: pwsh
+
+      - name: Check warp-site (typecheck + build)
+        run: |
+          npm ci --prefix warp-site
+          npm run typecheck --prefix warp-site
+          npm run build --prefix warp-site

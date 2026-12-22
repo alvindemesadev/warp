@@ -1,12 +1,14 @@
-#![allow(clippy::lines_filter_map_ok, unused_imports)]
+#![allow(clippy::lines_filter_map_ok)]
 // Warp core — thin orchestrator. Phase 1: god-module split.
 // Heavy lifting lives in control/coordinator/engines; this file keeps only
 // Tauri commands, path-info glue, and app entry. See docs/ARCHITECTURE.md.
 
+mod cli;
 mod control;
 mod coordinator;
 mod engine_native;
 mod engine_seq;
+mod explorer;
 mod fs_walk;
 mod logging;
 mod parser;
@@ -21,25 +23,34 @@ mod trash;
 mod types;
 mod verify;
 
-pub use control::TransferControl;
-pub(crate) use coordinator::{run_transfer, should_attempt_parallel};
+pub use control::{ScanTokens, TransferControl};
+pub(crate) use coordinator::run_transfer;
+#[cfg(test)]
+pub(crate) use coordinator::should_attempt_parallel;
 pub use engine_seq::{parse_filter, warp_file_op_sync};
 pub(crate) use fs_walk::{dir_stats, remove_empty_dirs};
 pub(crate) use logging::{hash_path, log_event, log_json};
 pub use preflight::{ensure_free_space, is_path_on_usb, to_long_path};
 pub use progress::{fmt_speed, overall_pct};
-pub(crate) use robocopy::{basename, robocopy_cmd, robocopy_exit_message};
+#[cfg(test)]
+pub(crate) use robocopy::basename;
+pub(crate) use robocopy::{robocopy_cmd, robocopy_exit_message};
 pub use types::{CompareSummary, PathMeta, TransferRequest, WarpProgress, WarpSummary};
 pub use verify::{verify_transfer, verify_with_mode};
 // Canonical parser lives in parser.rs; keep lib.rs names as re-exports for tests.
 pub use parser::{parse_line, RoboLine};
 
+#[cfg(test)]
 use std::collections::VecDeque;
+#[cfg(test)]
 use std::sync::Mutex;
+#[cfg(test)]
 use std::time::Instant;
-use tauri::{Manager, Window};
+use tauri::{Emitter, Manager, Window};
 
+#[cfg(test)]
 pub(crate) use control::lock_children;
+#[cfg(test)]
 pub(crate) use coordinator::{
     cleanup_extra_empty_dirs, collect_extra_files, lock_ok, run_shard, ShardSink,
 };
@@ -49,15 +60,34 @@ pub(crate) const SEQ_CHILD_ID: u64 = 1;
 
 // — Path info -----------------------------------------------------------------
 
-#[tauri::command]
-async fn get_path_info(path: String) -> Result<PathMeta, String> {
-    // Walking a large tree can take a while — never block an async worker.
-    tauri::async_runtime::spawn_blocking(move || get_path_info_sync(path))
-        .await
-        .map_err(|e| format!("Path scan task failed: {e}"))?
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SystemInfo {
+    cpu_count: u32,
+    is_portable: bool,
 }
 
-fn get_path_info_sync(path: String) -> Result<PathMeta, String> {
+#[tauri::command]
+async fn get_path_info(
+    app: tauri::AppHandle,
+    path: String,
+    slot: Option<String>,
+    scan_id: Option<u64>,
+) -> Result<PathMeta, String> {
+    // Walking a large tree can take a while — never block an async worker.
+    tauri::async_runtime::spawn_blocking(move || {
+        get_path_info_sync(app, path, slot.as_deref(), scan_id)
+    })
+    .await
+    .map_err(|e| format!("Path scan task failed: {e}"))?
+}
+
+fn get_path_info_sync(
+    app: tauri::AppHandle,
+    path: String,
+    slot: Option<&str>,
+    scan_id: Option<u64>,
+) -> Result<PathMeta, String> {
     let meta = std::fs::metadata(to_long_path(&path)).map_err(|e| e.to_string())?;
 
     // Extract drive letter (Windows: "C:", "D:", etc.)
@@ -68,22 +98,57 @@ fn get_path_info_sync(path: String) -> Result<PathMeta, String> {
         .unwrap_or_default();
 
     if meta.is_file() {
-        return Ok(PathMeta {
-            files: 1,
-            bytes: meta.len(),
-            is_file: true,
-            drive,
-            removable: false,
-        });
+        let removable = !drive.is_empty() && preflight::is_removable_drive(&drive);
+        return Ok(PathMeta { files: 1, bytes: meta.len(), is_file: true, drive, removable });
     }
 
-    let mut count = 0u64;
-    let mut bytes = 0u64;
-    fs_walk::walk_dir(&path, &mut count, &mut bytes);
+    let stats = if let (Some(s), Some(id)) = (slot, scan_id) {
+        let tokens = app.state::<ScanTokens>();
+        let tok = tokens.bump(s, id);
+        fs_walk::walk_dir_full(&path, Some((tok, id)))
+    } else {
+        fs_walk::walk_dir_full(&path, None)
+    };
 
     let removable = !drive.is_empty() && preflight::is_removable_drive(&drive);
 
-    Ok(PathMeta { files: count, bytes, is_file: false, drive, removable })
+    Ok(PathMeta { files: stats.files, bytes: stats.bytes, is_file: false, drive, removable })
+}
+
+#[tauri::command]
+fn get_system_info() -> SystemInfo {
+    let cpu_count = std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(4);
+    SystemInfo { cpu_count, is_portable: portable::is_portable() }
+}
+
+#[tauri::command]
+fn take_startup_args(app: tauri::AppHandle) -> Option<cli::CliLaunchPayload> {
+    app.state::<cli::StartupArgs>().take()
+}
+
+#[tauri::command]
+fn open_folder(app: tauri::AppHandle, path: String) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let target = std::path::Path::new(&path);
+    if !target.exists() {
+        return Err("Folder does not exist".to_string());
+    }
+    let dir = if target.is_file() { target.parent().unwrap_or(target) } else { target };
+    app.opener()
+        .open_path(dir.to_string_lossy().to_string(), None::<&str>)
+        .map_err(|e| format!("Failed to open folder: {e}"))
+}
+
+#[tauri::command]
+fn open_log_file(app: tauri::AppHandle) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let log_path = std::env::temp_dir().join("warp.log");
+    if !log_path.exists() {
+        return Err("No log file found yet (%TEMP%\\warp.log)".to_string());
+    }
+    app.opener()
+        .open_path(log_path.to_string_lossy().to_string(), None::<&str>)
+        .map_err(|e| format!("Failed to open log file: {e}"))
 }
 
 // — Cancel / pause ------------------------------------------------------------
@@ -196,8 +261,38 @@ async fn warp_file_op(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let initial_cli = cli::parse_args(std::env::args());
+    let is_compact_launch = initial_cli.as_ref().is_some_and(|p| p.compact);
+    let startup_args = cli::StartupArgs::default();
+    if let Some(payload) = initial_cli {
+        startup_args.set(payload);
+    }
+
+    let builder = tauri::Builder::default()
         .manage(TransferControl::default())
+        .manage(ScanTokens::default())
+        .manage(startup_args);
+
+    // Keep the main Warp app single-instance, but let File Explorer compact
+    // transfer cards run as independent processes so they never block opening
+    // the Warp app (or each other) during a transfer.
+    #[cfg(desktop)]
+    let builder = if is_compact_launch {
+        builder
+    } else {
+        builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if let Some(payload) = cli::parse_args(args) {
+                let _ = app.emit("warp-cli-load", payload);
+            }
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.unminimize();
+                let _ = win.show();
+                let _ = win.set_focus();
+            }
+        }))
+    };
+
+    builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
@@ -205,6 +300,13 @@ pub fn run() {
             #[cfg(desktop)]
             if !portable::is_portable() {
                 app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
+                // Auto-register Explorer integration for installed builds (no toggle needed).
+                #[cfg(windows)]
+                if !explorer::is_enabled() {
+                    std::thread::spawn(|| {
+                        explorer::ensure_registered();
+                    });
+                }
             } else {
                 let _ = std::fs::create_dir_all(portable::data_dir());
                 log_event("portable mode: self-update disabled, app files in %TEMP%");
@@ -215,6 +317,10 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             warp_file_op,
             get_path_info,
+            get_system_info,
+            take_startup_args,
+            open_folder,
+            open_log_file,
             cancel_warp,
             pause_warp,
             undo_last,

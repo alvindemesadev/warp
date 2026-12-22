@@ -14,6 +14,7 @@ export type MockOptions = {
   compareResult?: Record<string, unknown>;
   portable?: boolean;
   updateAvailable?: boolean;
+  startupPayload?: Record<string, unknown>;
 };
 
 type TestBridge = {
@@ -116,6 +117,8 @@ export async function installTauriMock(page: Page, options: MockOptions = {}): P
             return cmd === "check_health" ? 42 : cmd === "undo_last" ? "Undid last transfer" : null;
           case "portable_mode":
             return config.portable ?? false;
+          case "take_startup_args":
+            return config.startupPayload ?? null;
           case "compare_transfer":
             return config.compareResult ?? { bytes: 3072, files: 3, skipped: 1, extra: 0 };
           case "warp_file_op": {

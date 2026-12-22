@@ -1,16 +1,19 @@
 // Window management — normal app window only.
 import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
+import { tick } from "svelte";
 import type { UiStore } from "$lib/stores/ui.svelte";
 
 export async function setCompactWindow(): Promise<void> {
   try {
     const win = getCurrentWindow();
     await win.setMinSize(new LogicalSize(400, 155));
-    await win.setResizable(false);
+    await win.setResizable(true);
     await win.setSize(new LogicalSize(440, 210));
+    await win.setResizable(false);
     await win.center();
   } catch {}
   try {
+    await tick();
     const win = getCurrentWindow();
     await win.show();
     await win.setFocus();
@@ -21,7 +24,13 @@ export async function setCompactWindow(): Promise<void> {
 
 export async function resizeCompactResult(): Promise<void> {
   try {
-    await getCurrentWindow().setSize(new LogicalSize(440, 160));
+    const win = getCurrentWindow();
+    await win.setResizable(true);
+    try {
+      await win.setSize(new LogicalSize(440, 160));
+    } finally {
+      await win.setResizable(false);
+    }
   } catch (error) {
     console.error("Could not resize Explorer transfer result", error);
   }

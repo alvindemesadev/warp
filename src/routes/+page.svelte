@@ -52,6 +52,7 @@
   let prefsReady = $state(false);
   let confirmMode = $state<"cancel" | "close" | null>(null);
   let explorerMode = $state(false);
+  let startupReady = $state(false);
   let explorerPreparing = $state(false);
   let explorerNotice = $state("");
   let explorerItemCount = $state(0);
@@ -147,7 +148,7 @@
   onMount(() => {
     getVersion()
       .then((v) => updater.initUpdater(v))
-      .catch(() => setNormalWindow());
+      .catch(() => {});
     getSystemInfo()
       .then((info) => {
         isPortable = info.isPortable;
@@ -181,10 +182,12 @@
         const startup = await takeStartupArgs();
         if (startup && !disposed) {
           enteredCompact = !!startup.compact;
+          startupReady = true;
           runCliPayload(startup);
         }
       } catch {}
       if (!enteredCompact && !disposed) {
+        startupReady = true;
         void setNormalWindow();
       }
     })();
@@ -338,284 +341,291 @@
   }
 </script>
 
-{#if !explorerMode}
-  <Background />
-{/if}
+{#if startupReady}
+  {#if !explorerMode}
+    <Background />
+  {/if}
 
-{#if confirmMode}
-  <ConfirmModal
-    title={confirmMode === "close" ? "Close Warp?" : "Cancel transfer?"}
-    body={confirmMode === "close"
-      ? "A transfer is currently running. Closing Warp will cancel it immediately."
-      : "A transfer is currently running. Cancel it now?"}
-    confirmLabel={confirmMode === "close" ? "Close & Cancel" : "Cancel transfer"}
-    cancelLabel="Keep running"
-    onCancel={() => (confirmMode = null)}
-    onConfirm={confirmCancelOrClose}
-  />
-{/if}
-{#if explorerMode}
-  <ExplorerTransferCard
-    mode={explorerVerb}
-    itemCount={explorerItemCount}
-    targetPath={explorerTarget || transfer.destPath}
-    currentFile={transfer.currentFile}
-    progress={transfer.progress}
-    speed={transfer.speed}
-    etaSeconds={transfer.etaSeconds}
-    filesDone={transfer.filesDone}
-    filesTotal={transfer.filesTotal}
-    activeWorkers={transfer.liveWorkers}
-    paused={transfer.paused}
-    isPreparing={explorerPreparing &&
-      !transfer.isProcessing &&
-      !queue.isRunning &&
-      !transfer.lastSummary}
-    isProcessing={transfer.isProcessing || queue.isRunning}
-    isIndeterminate={transfer.isIndeterminate}
-    batchIndex={queue.index}
-    batchTotal={queue.total}
-    summary={transfer.isProcessing || queue.isRunning ? null : transfer.lastSummary}
-    notice={explorerNotice}
-    {undoing}
-    onCancel={() => {
-      confirmMode = "cancel";
-    }}
-    onTogglePause={() => transfer.togglePause()}
-    onClose={closeExplorerWindow}
-    onOpenDest={handleOpenDest}
-    onUndo={undoLastTransfer}
-    onRetryFailed={handleRetryFailed}
-  />
-{:else}
-  {#if ui.showSyncWarning}
-    <SyncWarningModal
-      destPath={transfer.destPath}
-      onCancel={() => (ui.showSyncWarning = false)}
-      onConfirm={() => {
-        ui.showSyncWarning = false;
-        lastResultIsQueue = false;
-        void transfer.startWarp({
-          onSuccess: () => {
-            if (!queue.isRunning && queue.jobs.length > 0) {
-              void runQueue();
-            }
-          },
-        });
-      }}
+  {#if confirmMode}
+    <ConfirmModal
+      title={confirmMode === "close" ? "Close Warp?" : "Cancel transfer?"}
+      body={confirmMode === "close"
+        ? "A transfer is currently running. Closing Warp will cancel it immediately."
+        : "A transfer is currently running. Cancel it now?"}
+      confirmLabel={confirmMode === "close" ? "Close & Cancel" : "Cancel transfer"}
+      cancelLabel="Keep running"
+      onCancel={() => (confirmMode = null)}
+      onConfirm={confirmCancelOrClose}
     />
   {/if}
-  {#if ui.dropConflict}
-    <DropConflictModal
-      pendingPath={ui._pendingDrop}
+  {#if explorerMode}
+    <ExplorerTransferCard
+      mode={explorerVerb}
+      itemCount={explorerItemCount}
+      targetPath={explorerTarget || transfer.destPath}
+      currentFile={transfer.currentFile}
+      progress={transfer.progress}
+      speed={transfer.speed}
+      etaSeconds={transfer.etaSeconds}
+      filesDone={transfer.filesDone}
+      filesTotal={transfer.filesTotal}
+      activeWorkers={transfer.liveWorkers}
+      paused={transfer.paused}
+      isPreparing={explorerPreparing &&
+        !transfer.isProcessing &&
+        !queue.isRunning &&
+        !transfer.lastSummary}
+      isProcessing={transfer.isProcessing || queue.isRunning}
+      isIndeterminate={transfer.isIndeterminate}
+      batchIndex={queue.index}
+      batchTotal={queue.total}
+      summary={transfer.isProcessing || queue.isRunning ? null : transfer.lastSummary}
+      notice={explorerNotice}
+      {undoing}
       onCancel={() => {
-        ui.dropConflict = false;
-        ui._pendingDrop = "";
+        confirmMode = "cancel";
       }}
-      onPick={(slot) =>
-        ui.applyDropToPending(
-          slot,
-          (p) => transfer.setSource(p),
-          (p) => transfer.setDest(p),
-        )}
+      onTogglePause={() => transfer.togglePause()}
+      onClose={closeExplorerWindow}
+      onOpenDest={handleOpenDest}
+      onUndo={undoLastTransfer}
+      onRetryFailed={handleRetryFailed}
     />
-  {/if}
-  {#if ui.showRecent}
-    <RecentPanel
-      entries={transfer.recentTransfers}
-      onLoad={(r) => {
-        transfer.loadRecent(r);
-        ui.showRecent = false;
+  {:else}
+    {#if ui.showSyncWarning}
+      <SyncWarningModal
+        destPath={transfer.destPath}
+        onCancel={() => (ui.showSyncWarning = false)}
+        onConfirm={() => {
+          ui.showSyncWarning = false;
+          lastResultIsQueue = false;
+          void transfer.startWarp({
+            onSuccess: () => {
+              if (!queue.isRunning && queue.jobs.length > 0) {
+                void runQueue();
+              }
+            },
+          });
+        }}
+      />
+    {/if}
+    {#if ui.dropConflict}
+      <DropConflictModal
+        pendingPath={ui._pendingDrop}
+        onCancel={() => {
+          ui.dropConflict = false;
+          ui._pendingDrop = "";
+        }}
+        onPick={(slot) =>
+          ui.applyDropToPending(
+            slot,
+            (p) => transfer.setSource(p),
+            (p) => transfer.setDest(p),
+          )}
+      />
+    {/if}
+    {#if ui.showRecent}
+      <RecentPanel
+        entries={transfer.recentTransfers}
+        onLoad={(r) => {
+          transfer.loadRecent(r);
+          ui.showRecent = false;
+        }}
+        onClear={() => {
+          transfer.recentTransfers = [];
+          localStorage.removeItem("warp-recent");
+          ui.showRecent = false;
+        }}
+        onClose={() => (ui.showRecent = false)}
+      />
+    {/if}
+    {#if ui.showAppearance}
+      <AppearanceModal onClose={() => (ui.showAppearance = false)} />
+    {/if}
+    {#if updater.showUpdateModal && updater.updateInfo}
+      <UpdateModal
+        version={updater.updateInfo.version}
+        currentVersion={updater.APP_VERSION}
+        body={updater.updateInfo.body ?? ""}
+        phase={updater.updateState}
+        progress={updater.updateProgress}
+        onDismiss={() => (updater.showUpdateModal = false)}
+        onInstall={() => updater.installUpdate()}
+      />
+    {/if}
+    <Toast message={updater.toast} />
+    <TrafficLights
+      recentCount={transfer.recentTransfers.length}
+      isProcessing={transfer.isProcessing}
+      updateState={updater.updateState}
+      updateVersion={updater.updateInfo?.version ?? ""}
+      onRecentToggle={() => {
+        ui.showRecent = !ui.showRecent;
+        if (ui.showRecent) ui.showAppearance = false;
       }}
-      onClear={() => {
-        transfer.recentTransfers = [];
-        localStorage.removeItem("warp-recent");
-        ui.showRecent = false;
+      onAppearanceToggle={() => {
+        ui.showAppearance = !ui.showAppearance;
+        if (ui.showAppearance) ui.showRecent = false;
       }}
-      onClose={() => (ui.showRecent = false)}
+      onUpdateOpen={() => (updater.showUpdateModal = true)}
+      onRequestCloseConfirm={() => {
+        confirmMode = "close";
+      }}
     />
-  {/if}
-  {#if ui.showAppearance}
-    <AppearanceModal onClose={() => (ui.showAppearance = false)} />
-  {/if}
-  {#if updater.showUpdateModal && updater.updateInfo}
-    <UpdateModal
-      version={updater.updateInfo.version}
-      currentVersion={updater.APP_VERSION}
-      body={updater.updateInfo.body ?? ""}
-      phase={updater.updateState}
-      progress={updater.updateProgress}
-      onDismiss={() => (updater.showUpdateModal = false)}
-      onInstall={() => updater.installUpdate()}
-    />
-  {/if}
-  <Toast message={updater.toast} />
-  <TrafficLights
-    recentCount={transfer.recentTransfers.length}
-    isProcessing={transfer.isProcessing}
-    updateState={updater.updateState}
-    updateVersion={updater.updateInfo?.version ?? ""}
-    onRecentToggle={() => {
-      ui.showRecent = !ui.showRecent;
-      if (ui.showRecent) ui.showAppearance = false;
-    }}
-    onAppearanceToggle={() => {
-      ui.showAppearance = !ui.showAppearance;
-      if (ui.showAppearance) ui.showRecent = false;
-    }}
-    onUpdateOpen={() => (updater.showUpdateModal = true)}
-    onRequestCloseConfirm={() => {
-      confirmMode = "close";
-    }}
-  />
 
-  <main class="page">
-    <div class="shell">
-      <div class="header">
-        <h1 class="header-title">Warp</h1>
-        <p class="header-sub">
-          High-speed file transfer{#if isPortable}<span class="portable-badge">
-              · Portable</span
-            >{/if}
-        </p>
-      </div>
+    <main class="page">
+      <div class="shell">
+        <div class="header">
+          <h1 class="header-title">Warp</h1>
+          <p class="header-sub">
+            High-speed file transfer{#if isPortable}<span class="portable-badge">
+                · Portable</span
+              >{/if}
+          </p>
+        </div>
 
-      {#if transfer.isProcessing}
-        <ProgressCard
-          progress={transfer.progress}
-          currentFile={transfer.currentFile}
-          speed={transfer.speed}
-          filesDone={transfer.filesDone}
-          filesTotal={transfer.filesTotal}
-          etaSeconds={transfer.etaSeconds}
-          isIndeterminate={transfer.isIndeterminate}
-          isQueueRunning={queue.isRunning}
-          queueIndex={queue.index}
-          queueTotal={queue.total}
-          sourcePath={transfer.sourcePath}
-          destPath={transfer.destPath}
-          transferredFiles={transfer.transferredFiles}
-          onCancel={() => transfer.cancelTransfer()}
-          activeWorkers={transfer.liveWorkers}
-          shardsDone={transfer.shardsDone}
-          shardsTotal={transfer.shardsTotal}
-          paused={transfer.paused}
-          speedSamples={transfer.speedSamples}
-          onTogglePause={() => transfer.togglePause()}
-        />
-      {:else if !transfer.lastSummary}
-        <PathCard
-          sourcePath={transfer.sourcePath}
-          destPath={transfer.destPath}
-          sourceInfo={transfer.sourceInfo}
-          destInfo={transfer.destInfo}
-          isScanning={transfer.isScanning}
-          isScanningDest={transfer.isScanningDest}
-          bind:dragTarget={ui.dragTarget}
-          isDragging={ui.isDragging}
-          onBrowseSource={() => transfer.browseSource()}
-          onBrowseDest={() => transfer.browseDest()}
-          onClearSource={() => transfer.setSource("")}
-          onClearDest={() => transfer.setDest("")}
-          onSwap={() => transfer.swapPaths()}
-        />
+        {#if transfer.isProcessing}
+          <ProgressCard
+            progress={transfer.progress}
+            currentFile={transfer.currentFile}
+            speed={transfer.speed}
+            filesDone={transfer.filesDone}
+            filesTotal={transfer.filesTotal}
+            etaSeconds={transfer.etaSeconds}
+            isIndeterminate={transfer.isIndeterminate}
+            isQueueRunning={queue.isRunning}
+            queueIndex={queue.index}
+            queueTotal={queue.total}
+            sourcePath={transfer.sourcePath}
+            destPath={transfer.destPath}
+            transferredFiles={transfer.transferredFiles}
+            onCancel={() => transfer.cancelTransfer()}
+            activeWorkers={transfer.liveWorkers}
+            shardsDone={transfer.shardsDone}
+            shardsTotal={transfer.shardsTotal}
+            paused={transfer.paused}
+            speedSamples={transfer.speedSamples}
+            onTogglePause={() => transfer.togglePause()}
+          />
+        {:else if !transfer.lastSummary}
+          <PathCard
+            sourcePath={transfer.sourcePath}
+            destPath={transfer.destPath}
+            sourceInfo={transfer.sourceInfo}
+            destInfo={transfer.destInfo}
+            isScanning={transfer.isScanning}
+            isScanningDest={transfer.isScanningDest}
+            bind:dragTarget={ui.dragTarget}
+            isDragging={ui.isDragging}
+            onBrowseSource={() => transfer.browseSource()}
+            onBrowseDest={() => transfer.browseDest()}
+            onClearSource={() => transfer.setSource("")}
+            onClearDest={() => transfer.setDest("")}
+            onSwap={() => transfer.swapPaths()}
+          />
 
-        <ModePicker bind:mode={transfer.mode} sourceIsFile={transfer.sourceInfo?.isFile ?? false} />
+          <ModePicker
+            bind:mode={transfer.mode}
+            sourceIsFile={transfer.sourceInfo?.isFile ?? false}
+          />
 
-        <OptionsPanel
-          bind:folderMode={transfer.folderMode}
-          bind:conflict={transfer.conflict}
-          bind:verify={transfer.verify}
-          bind:verifyMode={transfer.verifyMode}
-          bind:filter={transfer.filter}
-          mode={transfer.mode}
-          destPath={transfer.destPath}
-          sourcePath={transfer.sourcePath}
-        />
+          <OptionsPanel
+            bind:folderMode={transfer.folderMode}
+            bind:conflict={transfer.conflict}
+            bind:verify={transfer.verify}
+            bind:verifyMode={transfer.verifyMode}
+            bind:filter={transfer.filter}
+            mode={transfer.mode}
+            destPath={transfer.destPath}
+            sourcePath={transfer.sourcePath}
+          />
 
-        {#if transfer.overlappingPath}
-          <div class="warn warn--red">
-            <p class="warn-text">
-              ! <strong>Invalid paths:</strong>
-              {transfer.overlappingPath}. Choose a different destination.
-            </p>
-          </div>
-        {/if}
-        {#if transfer.crossDriveMove}
-          <div class="warn warn--orange">
-            <p class="warn-text">
-              ! <strong>Cross-drive move:</strong> Robocopy will copy files to {transfer.destInfo
-                ?.drive ?? "dest"} then delete from {transfer.sourceInfo?.drive ?? "source"}. If
-              cancelled mid-transfer, source files may be partially deleted. Consider using
-              <strong>Copy</strong> instead.
-            </p>
-          </div>
-        {/if}
-        {#if transfer.slowDrive}
-          <div class="warn warn--orange">
-            <p class="warn-text">
-              ! <strong
-                >Slow drive{transfer.slowDriveLabel ? ` (${transfer.slowDriveLabel})` : ""}:</strong
-              >
-              Using 2 lanes for best speed
-            </p>
-          </div>
-        {/if}
-
-        <button
-          onclick={handleStart}
-          disabled={!transfer.canStart}
-          class="engage"
-          class:engage--accent={transfer.canStart}
-          class:engage--disabled={!transfer.canStart}
-          style="margin-top: 14px">{transfer.startLabel}</button
-        >
-
-        <p class="hint">
-          {#if transfer.sourcePath && transfer.destPath && transfer.sourceInfo && !transfer.destInfo?.isFile}
-            {@const effectiveDest =
-              !transfer.sourceInfo.isFile &&
-              transfer.folderMode === "into" &&
-              basename(transfer.destPath).toLowerCase() !==
-                basename(transfer.sourcePath).toLowerCase()
-                ? transfer.destPath.replace(/\\+$/, "") + "\\" + basename(transfer.sourcePath)
-                : transfer.destPath}
-            {basename(transfer.sourcePath)} ->
-            <span class="mono" title={effectiveDest}>{compactPath(effectiveDest, 42)}</span>
-          {:else if transfer.sourcePath && !transfer.destPath}
-            Now drop or browse a destination folder
+          {#if transfer.overlappingPath}
+            <div class="warn warn--red">
+              <p class="warn-text">
+                ! <strong>Invalid paths:</strong>
+                {transfer.overlappingPath}. Choose a different destination.
+              </p>
+            </div>
           {/if}
-        </p>
-      {:else}
-        <ResultCards
-          summary={transfer.lastSummary}
-          mode={transfer.mode}
-          sourcePath={transfer.sourcePath}
-          destPath={transfer.destPath}
-          errorLogs={transfer.errorLogs}
-          errorsTruncated={transfer.errorsTruncated}
-          isQueueResult={lastResultIsQueue}
-          onReset={reset}
-          onUndo={undoLastTransfer}
-          onOpenDest={handleOpenDest}
-          onOpenLog={handleOpenLog}
-          onRetryFailed={handleRetryFailed}
-          {undoing}
-        />
-      {/if}
+          {#if transfer.crossDriveMove}
+            <div class="warn warn--orange">
+              <p class="warn-text">
+                ! <strong>Cross-drive move:</strong> Robocopy will copy files to {transfer.destInfo
+                  ?.drive ?? "dest"} then delete from {transfer.sourceInfo?.drive ?? "source"}. If
+                cancelled mid-transfer, source files may be partially deleted. Consider using
+                <strong>Copy</strong> instead.
+              </p>
+            </div>
+          {/if}
+          {#if transfer.slowDrive}
+            <div class="warn warn--orange">
+              <p class="warn-text">
+                ! <strong
+                  >Slow drive{transfer.slowDriveLabel
+                    ? ` (${transfer.slowDriveLabel})`
+                    : ""}:</strong
+                >
+                Using 2 lanes for best speed
+              </p>
+            </div>
+          {/if}
 
-      {#if !isPortable}
-        <button
-          onclick={() => updater.checkForUpdates()}
-          disabled={updater.updateState === "checking"}
-          title="Check for updates"
-          class="check-updates"
-        >
-          {updater.updateState === "checking" ? "Checking..." : "Check for updates"}
-        </button>
-      {/if}
-    </div>
-  </main>
+          <button
+            onclick={handleStart}
+            disabled={!transfer.canStart}
+            class="engage"
+            class:engage--accent={transfer.canStart}
+            class:engage--disabled={!transfer.canStart}
+            style="margin-top: 14px">{transfer.startLabel}</button
+          >
+
+          <p class="hint">
+            {#if transfer.sourcePath && transfer.destPath && transfer.sourceInfo && !transfer.destInfo?.isFile}
+              {@const effectiveDest =
+                !transfer.sourceInfo.isFile &&
+                transfer.folderMode === "into" &&
+                basename(transfer.destPath).toLowerCase() !==
+                  basename(transfer.sourcePath).toLowerCase()
+                  ? transfer.destPath.replace(/\\+$/, "") + "\\" + basename(transfer.sourcePath)
+                  : transfer.destPath}
+              {basename(transfer.sourcePath)} ->
+              <span class="mono" title={effectiveDest}>{compactPath(effectiveDest, 42)}</span>
+            {:else if transfer.sourcePath && !transfer.destPath}
+              Now drop or browse a destination folder
+            {/if}
+          </p>
+        {:else}
+          <ResultCards
+            summary={transfer.lastSummary}
+            mode={transfer.mode}
+            sourcePath={transfer.sourcePath}
+            destPath={transfer.destPath}
+            errorLogs={transfer.errorLogs}
+            errorsTruncated={transfer.errorsTruncated}
+            isQueueResult={lastResultIsQueue}
+            onReset={reset}
+            onUndo={undoLastTransfer}
+            onOpenDest={handleOpenDest}
+            onOpenLog={handleOpenLog}
+            onRetryFailed={handleRetryFailed}
+            {undoing}
+          />
+        {/if}
+
+        {#if !isPortable}
+          <button
+            onclick={() => updater.checkForUpdates()}
+            disabled={updater.updateState === "checking"}
+            title="Check for updates"
+            class="check-updates"
+          >
+            {updater.updateState === "checking" ? "Checking..." : "Check for updates"}
+          </button>
+        {/if}
+      </div>
+    </main>
+  {/if}
 {/if}
 
 <style>

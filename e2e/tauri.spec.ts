@@ -27,6 +27,22 @@ async function warpArgs(page: Page) {
 }
 
 test.describe("Warp E2E (mocked Tauri IPC)", () => {
+  test("Explorer startup shows the transfer card without the main form", async ({ page }) => {
+    await installTauriMock(page, {
+      startupPayload: {
+        sources: ["C:\\test.txt"],
+        target: "D:\\out",
+        mode: "copy",
+        autoStart: true,
+        compact: true,
+      },
+      delayMs: 1000,
+    });
+    await page.goto("/");
+    await expect(page.getByRole("region", { name: "File Explorer transfer" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Copy Files" })).toHaveCount(0);
+  });
+
   test("Install Update starts the updater download", async ({ page }) => {
     await installTauriMock(page, { updateAvailable: true });
     await page.goto("/");

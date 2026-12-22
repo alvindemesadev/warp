@@ -1,4 +1,4 @@
-# Warp Architecture — 2.0.2
+# Warp Architecture — 2.0.3
 
 > One-page view of `docs/WHITEPAPER.md` — mermaid + file map.
 

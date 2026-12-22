@@ -6,9 +6,9 @@ import type { UiStore } from "$lib/stores/ui.svelte";
 export async function setCompactWindow(): Promise<void> {
   try {
     const win = getCurrentWindow();
-    await win.setMinSize(new LogicalSize(400, 155));
+    await win.setMinSize(new LogicalSize(400, 145));
     await win.setResizable(true);
-    await win.setSize(new LogicalSize(440, 210));
+    await win.setSize(new LogicalSize(440, 190));
     await win.setResizable(false);
     await win.center();
   } catch {}
@@ -27,7 +27,7 @@ export async function resizeCompactResult(): Promise<void> {
     const win = getCurrentWindow();
     await win.setResizable(true);
     try {
-      await win.setSize(new LogicalSize(440, 160));
+      await win.setSize(new LogicalSize(440, 150));
     } finally {
       await win.setResizable(false);
     }

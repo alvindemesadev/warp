@@ -10,7 +10,7 @@ Copy, move, and sync files with clear progress and automatic worker selection.
 
 [Download Warp](https://getwarp-app.pages.dev/) · [GitHub Releases](https://github.com/alvindemesadev/warp/releases) · [Report an issue](https://github.com/alvindemesadev/warp/issues)
 
-[![Version](https://img.shields.io/badge/Version-2.0.2-339dff.svg)](https://github.com/alvindemesadev/warp/releases)
+[![Version](https://img.shields.io/badge/Version-2.0.3-339dff.svg)](https://github.com/alvindemesadev/warp/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-30d158.svg)](LICENSE)
 [![CI](https://github.com/alvindemesadev/warp/actions/workflows/ci.yml/badge.svg)](https://github.com/alvindemesadev/warp/actions/workflows/ci.yml)
 
@@ -22,8 +22,8 @@ Download the latest Windows 10 or 11 64-bit installer from the [website](https:/
 
 | File                       | Size        | Description                     |
 | -------------------------- | ----------- | ------------------------------- |
-| `Warp_2.0.2_x64-setup.exe` | See release | Windows installer (recommended) |
-| `Warp_2.0.2_x64_en-US.msi` | See release | MSI installer                   |
+| `Warp_2.0.3_x64-setup.exe` | See release | Windows installer (recommended) |
+| `Warp_2.0.3_x64_en-US.msi` | See release | MSI installer                   |
 
 The installers are not Authenticode-signed, so Windows SmartScreen may show a warning. Release update artifacts have a separate signature that Warp checks before installing an in-app update.
 

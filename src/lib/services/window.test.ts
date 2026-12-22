@@ -4,6 +4,7 @@ const api = vi.hoisted(() => ({
   win: {
     setMinSize: vi.fn(),
     setResizable: vi.fn(),
+    setSize: vi.fn(),
     center: vi.fn(),
     show: vi.fn(),
     setFocus: vi.fn(),
@@ -19,7 +20,7 @@ vi.mock("@tauri-apps/api/window", () => ({
   LogicalSize: api.LogicalSize,
 }));
 
-import { setNormalWindow } from "./window";
+import { resizeCompactResult, setCompactWindow, setNormalWindow } from "./window";
 import type { UiStore } from "$lib/stores/ui.svelte";
 
 const ui = { resizeWindow: vi.fn() } as unknown as UiStore;
@@ -39,6 +40,14 @@ describe("setNormalWindow", () => {
     expect(api.win.center).toHaveBeenCalledOnce();
     expect(api.win.show).toHaveBeenCalledOnce();
     expect(api.win.setFocus).toHaveBeenCalledOnce();
+  });
+
+  it("sizes the compact transfer and result windows", async () => {
+    await setCompactWindow();
+    expect(api.win.setSize).toHaveBeenCalledWith({ width: 440, height: 190 });
+    await resizeCompactResult();
+    expect(api.win.setSize).toHaveBeenLastCalledWith({ width: 440, height: 150 });
+    expect(api.win.setResizable).toHaveBeenLastCalledWith(false);
   });
 
   it("swallows errors when running outside Tauri", async () => {

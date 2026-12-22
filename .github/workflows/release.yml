@@ -47,7 +47,7 @@ jobs:
         run: npm run format:check
 
       - name: Typecheck
-        run: npm run typecheck
+        run: npx svelte-kit sync && npm run typecheck
 
       - name: Svelte check
         run: npm run check

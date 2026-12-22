@@ -1,29 +1,27 @@
-# Security Policy
+# Security policy
 
-## Reporting a Vulnerability
+## Report a vulnerability
 
-Email **alvin@example.com** (replace with real contact) or open a private security advisory on GitHub. Do not open a public issue for sensitive reports. We aim to respond within 48h and fix within 7 days.
+Please report suspected vulnerabilities privately to **alvindemesa.dev@gmail.com**. Do not publish a sensitive report in a public issue. Include the affected version, a description of the impact, and safe steps to reproduce it. Avoid sending real private files, credentials, or signing keys.
 
-## Scope
+The project will review reports as resources allow. No fixed response or remediation deadline is guaranteed.
 
-- **In scope:** `robocopy` wrapper, path handling, updater signature verification (`src-tauri/src/lib.rs:452` `updater_signing` test), log redaction (`warp.log` hashed paths), CSP (`tauri.conf.json:31`), JobObject kill-on-close (`platform.rs:43`).
-- **Out of scope:** Unsigned installer SmartScreen bypass is **by design** (no paid cert, minisign-verified updater instead, `README.md:282`). Physical access, social engineering.
+## Versions
 
-## Updater Verification
+Please reproduce the issue on the [latest release](https://github.com/alvindemesadev/warp/releases/latest) when practical. Older releases may not receive fixes.
 
-Every release is signed with `minisign` (`~/.tauri/warp.key` private, `tauri.conf.json:61` `pubkey` public). The app verifies `latest.json` + `.sig` before installing. CI asserts `.sig` present and `cargo test updater_signing` passes (`release.yml:81`). Never commit the private key; back it up offline — loss bricks updates (`README.md:353`).
+## Areas of interest
 
-## Hardening
+Reports involving filesystem operations, path validation, Explorer integration, transfer cancellation, updater verification, logging, or Tauri permissions are welcome. Include the Windows version and relevant configuration when they help reproduce the issue.
 
-- `TransferControl` `kill_all` on `Destroyed`/`Exit` plus Windows `JobObject` `KILL_ON_JOB_CLOSE` (`lib.rs:27`)
-- `check_overlap` canonicalizes via `canonicalize(to_long_path)` to defeat `..\` and junction bypass (`lib.rs:848`)
-- `walk_dir` skips `is_symlink` + `/XJ /XJD` (`lib.rs:346`), `remove_empty_dirs` never deletes non-empty
-- `warp.log` is JSON lines, hashed paths (`hash_path` SHA-256 8 hex), 5 MB rotate (`lib.rs:310`)
-- CSP `object-src 'none'; base-uri 'none'; form-action 'none'` (`tauri.conf.json:31`), `capabilities/default.json:6` minimal
+Sync can delete files present only in the destination, and Move removes source files. Warp asks for confirmation before Sync, but temporary recovery data is limited. Keep independent backups of important files.
 
-## Supported Versions
+## Updates and installer signing
 
-| Version | Supported |
-| ------- | --------- |
-| 1.2.x   | ✅        |
-| <1.2    | ❌        |
+Warp's updater obtains its update manifest from GitHub Releases and verifies the downloaded installer using the public key configured in `src-tauri/tauri.conf.json`. The release private key must stay secret and must not be committed to the repository.
+
+Updater signatures and Windows Authenticode signatures serve different purposes. The published Windows installers are not currently Authenticode-signed, so SmartScreen may show a warning. A signature check does not replace downloading releases from a trusted source or reviewing a security warning.
+
+## Local data
+
+Warp writes diagnostic logs to `%TEMP%\warp.log` and may keep temporary recovery data under `%TEMP%\.warp-trash`. Some structured log fields hash paths, but log messages and recovery data can still contain sensitive information. Inspect and redact files before sharing a report.

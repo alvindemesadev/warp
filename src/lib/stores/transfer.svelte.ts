@@ -327,7 +327,7 @@ export class TransferStore {
     await notifyTransferDone(this.mode, s);
   }
 
-  async startWarp(options?: { onSuccess?: (s: WarpSummary) => void }) {
+  async startWarp(options?: { onSuccess?: (s: WarpSummary) => void; notify?: boolean }) {
     if (!this.sourcePath || !this.destPath || this.isProcessing) return;
     const id = ++this._runId;
     this.isProcessing = true;
@@ -378,7 +378,7 @@ export class TransferStore {
           duration_ms: s.durationMs,
           timestamp: Date.now(),
         });
-        this.notifyDone(s);
+        if (options?.notify !== false) this.notifyDone(s);
         options?.onSuccess?.(s);
       } else {
         this.progress = 0;

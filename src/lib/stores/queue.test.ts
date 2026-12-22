@@ -73,6 +73,13 @@ describe("queue validation and persistence", () => {
 describe("QueueStore", () => {
   beforeEach(() => store.clear());
 
+  it("keeps every item in a batch larger than 50", async () => {
+    const q = new QueueStore();
+    for (let i = 0; i < 60; i++) expect(q.add(job(`C:\\item${i}`))).toBe(true);
+    const result = await q.run(async () => summary(1));
+    expect(result?.transferred).toBe(60);
+  });
+
   it("adds, deduplicates, removes and clears jobs", () => {
     const q = new QueueStore();
     expect(q.add(job("C:\\a"))).toBe(true);
@@ -167,7 +174,7 @@ describe("QueueStore", () => {
     await first;
   });
 
-  it("reorders jobs with move() and enforces max 50 jobs", () => {
+  it("reorders jobs with move() and keeps larger batches", () => {
     const q = new QueueStore();
     q.add(job("C:\\a"));
     q.add(job("C:\\b"));
@@ -177,6 +184,6 @@ describe("QueueStore", () => {
     for (let i = 3; i < 55; i++) {
       q.add(job(`C:\\dir${i}`));
     }
-    expect(q.jobs.length).toBe(50);
+    expect(q.jobs.length).toBe(55);
   });
 });

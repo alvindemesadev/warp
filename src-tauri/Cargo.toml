@@ -1,6 +1,6 @@
 [package]
 name = "warp"
-version = "2.0.1"
+version = "2.0.2"
 description = "High-speed file transfer desktop app"
 authors = ["Alvin"]
 edition = "2021"

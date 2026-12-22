@@ -7,8 +7,6 @@ import type { QueueJob, WarpSummary } from "$lib/types";
 
 export type QueueJobStatus = "pending" | "running" | "done" | "failed" | "cancelled";
 
-const MAX_QUEUE_JOBS = 50;
-
 function sameJob(a: QueueJob, b: QueueJob): boolean {
   return a.source === b.source && a.dest === b.dest && a.mode === b.mode;
 }
@@ -34,7 +32,6 @@ export class QueueStore {
   }
 
   add(job: Omit<QueueJob, "id">): boolean {
-    if (this.jobs.length >= MAX_QUEUE_JOBS) return false;
     const candidate = job as QueueJob;
     if (this.jobs.some((j) => sameJob(j, candidate))) return false;
     this.jobs.push({ ...candidate, id: newId() });

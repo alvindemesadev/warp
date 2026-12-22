@@ -76,32 +76,13 @@
           ? `Moved ${itemsLabel}`
           : `Copied ${itemsLabel}`,
   );
-  const chipLabel = $derived(
-    isActive
-      ? mode === "move"
-        ? "MOVING"
-        : "COPYING"
-      : summary
-        ? summary.cancelled
-          ? "CANCELLED"
-          : summary.failed > 0 || summary.errorMessage
-            ? "ERRORS"
-            : "DONE"
-        : "WARP",
-  );
   const isIndet = $derived(isIndeterminate || isPreparing || (isProcessing && progress === 0));
   const destShort = $derived(targetPath ? compactPath(targetPath, 40) : "");
 </script>
 
-<TrafficLights
-  hideActions={true}
-  compactLabel={chipLabel}
-  isProcessing={isActive}
-  onRequestCloseConfirm={onClose}
-/>
-
 <main class="explorer-page" role="region" aria-label="File Explorer transfer">
   <div class="card">
+    <TrafficLights hideActions={true} isProcessing={isActive} onRequestCloseConfirm={onClose} />
     {#if isActive}
       <div class="head">
         <div class="spinner" aria-hidden="true"></div>
@@ -243,7 +224,7 @@
         {#if targetPath}
           <button class="btn btn--ghost" onclick={onOpenDest}>Open folder</button>
         {/if}
-        <button class="btn btn--primary" onclick={onClose}>Close</button>
+        <button class="btn btn--primary" onclick={onClose}>Done</button>
       </div>
     {:else}
       <div class="head">
@@ -279,18 +260,18 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: 40px 16px 16px;
+    padding: 0;
     font-family: var(--font-sf);
     box-sizing: border-box;
   }
   .card {
     width: 100%;
+    height: 100%;
     background: var(--glass-bg);
-    border: 1px solid var(--glass-border);
     backdrop-filter: blur(48px) saturate(180%);
-    border-radius: 16px;
-    box-shadow: var(--card-shadow);
-    padding: 15px 16px;
+    border-radius: 8px;
+    padding: 48px 16px 16px;
+    overflow-y: auto;
     display: flex;
     flex-direction: column;
     gap: 11px;

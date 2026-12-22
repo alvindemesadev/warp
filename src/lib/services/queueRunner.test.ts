@@ -38,6 +38,7 @@ function makeStores() {
     lastSummary: null as WarpSummary | null,
     setSource: vi.fn(async () => {}),
     setDest: vi.fn(async () => {}),
+    notifyDone: vi.fn(async () => {}),
     startWarp: vi.fn(async () => {
       transfer.lastSummary = makeSummary();
     }),
@@ -109,6 +110,8 @@ describe("queueRunner", () => {
     const ok = await executeQueue(queue, transfer, ui);
     expect(ok).toBe(true);
     expect(raw.transfer.errorLogs).toEqual(["boom"]);
+    expect(raw.transfer.startWarp).toHaveBeenCalledWith({ notify: false });
+    expect(raw.transfer.notifyDone).toHaveBeenCalledOnce();
   });
 
   it("applies single-item and multi-item CLI launch payloads", async () => {

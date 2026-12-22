@@ -27,6 +27,18 @@ async function warpArgs(page: Page) {
 }
 
 test.describe("Warp E2E (mocked Tauri IPC)", () => {
+  test("Install Update starts the updater download", async ({ page }) => {
+    await installTauriMock(page, { updateAvailable: true });
+    await page.goto("/");
+    await waitForApp(page);
+    await page.getByRole("button", { name: "Check for updates" }).click();
+    await page.getByRole("button", { name: "Install Update" }).click();
+    await expect(page.getByText("Downloading update...")).toBeVisible();
+    expect(
+      (await mockCalls(page)).some((c) => c.cmd === "plugin:updater|download_and_install"),
+    ).toBe(true);
+  });
+
   test("copy small tree 3 files → 100% and a 3-file summary", async ({ page }) => {
     await setup(page, { summary: { totalFiles: 3, transferred: 3 } });
     await page.getByRole("button", { name: "Copy Files" }).click();
@@ -133,6 +145,14 @@ test.describe("Warp E2E (mocked Tauri IPC)", () => {
     await expect(page.getByRole("region", { name: "File Explorer transfer" })).toBeVisible();
     await expect(page.getByRole("dialog", { name: "Transfer queue" })).toHaveCount(0);
     await expect(page.getByText("Copied 3 items")).toBeVisible({ timeout: 10000 });
+    await expect
+      .poll(async () => (await mockCalls(page)).filter((c) => c.cmd === "notification").length)
+      .toBe(1);
+    await expect(
+      page
+        .getByRole("region", { name: "File Explorer transfer" })
+        .getByRole("button", { name: "Done" }),
+    ).toBeVisible();
     const args = await warpArgs(page);
     expect(args.map((a) => a["source"])).toEqual(["C:\\one", "C:\\two", "C:\\three"]);
   });

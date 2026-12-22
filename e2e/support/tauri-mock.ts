@@ -13,6 +13,7 @@ export type MockOptions = {
   failWarp?: string;
   compareResult?: Record<string, unknown>;
   portable?: boolean;
+  updateAvailable?: boolean;
 };
 
 type TestBridge = {
@@ -27,6 +28,16 @@ export async function installTauriMock(page: Page, options: MockOptions = {}): P
     const listeners = new Map<string, Map<number, Handler>>();
     const callbacks = new Map<number, Handler>();
     const calls: Array<{ cmd: string; args: Record<string, unknown> }> = [];
+    class MockNotification {
+      static permission = "granted";
+      static async requestPermission() {
+        return "granted";
+      }
+      constructor(title: string, options: NotificationOptions) {
+        calls.push({ cmd: "notification", args: { title, ...options } });
+      }
+    }
+    Object.defineProperty(window, "Notification", { value: MockNotification, configurable: true });
     const state = { cancelled: false };
     let nextId = 1;
 
@@ -76,7 +87,11 @@ export async function installTauriMock(page: Page, options: MockOptions = {}): P
           case "plugin:app|version":
             return "2.0.0";
           case "plugin:updater|check":
-            return null;
+            return config.updateAvailable
+              ? { rid: 42, currentVersion: "2.0.0", version: "2.0.1", body: "" }
+              : null;
+          case "plugin:updater|download_and_install":
+            return new Promise(() => {});
           case "plugin:notification|is_permission_granted":
             return true;
           case "plugin:notification|request_permission":

@@ -47,7 +47,7 @@ jobs:
         run: npm run format:check
 
       - name: Typecheck
-        run: npm run typecheck
+        run: npx svelte-kit sync && npm run typecheck
 
       - name: Svelte check
         run: npm run check
@@ -81,6 +81,10 @@ jobs:
 
       - name: Check warp-site (typecheck + build)
         run: |
-          npm ci --prefix warp-site
-          npm run typecheck --prefix warp-site
-          npm run build --prefix warp-site
+          if (Test-Path warp-site/package.json) {
+            npm ci --prefix warp-site
+            npm run typecheck --prefix warp-site
+            npm run build --prefix warp-site
+          } else {
+            Write-Host "Website is a separate repository; skipping."
+          }

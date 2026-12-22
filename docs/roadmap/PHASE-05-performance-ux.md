@@ -53,7 +53,7 @@
   - Tab order: source → dest → mode → options → presets/queue → engage. `Ctrl+O`/`Ctrl+Shift+O` (`+page.svelte:160`) must not trap. `Esc` must close modals in stack order (`SyncWarningModal` > `DropConflictModal` > `PresetNameModal`).
 
 - [ ] **Empty / error / loading states**
-  - Empty `RecentPanel`/`PresetsPanel` (`RecentPanel.svelte:39`): illustrate with icon + CTA, not blank. `ResultCards` error: copy `errorLogs` (`+page.svelte:68`) button + open `warp.log` path (`README.md:274`). `ProgressCard` indeterminate (`engine_seq.rs:88`) already pulses — add `%` tooltip "empty folder".
+  - Empty `RecentPanel`/`PresetsPanel` (`RecentPanel.svelte:39`): illustrate with icon + CTA, not blank. `ResultCards` error: copy `errorLogs` (`+page.svelte:68`) button + open `warp.log` path (`README.md`). `ProgressCard` indeterminate (`engine_seq.rs:88`) already pulses — add `%` tooltip "empty folder".
 
 - [ ] **Polish & tokens**
   - Audit `src/app.css:60` tokens for contrast (WCAG AA). Add `prefers-color-scheme: light` alternative (even if gated behind flag). Add `motion-safe` wrappers for `animate-shimmer`/`pulse-soft`.

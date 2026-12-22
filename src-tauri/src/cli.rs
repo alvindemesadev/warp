@@ -116,8 +116,12 @@ where
     I: IntoIterator<Item = String>,
     F: FnOnce() -> (Vec<String>, bool),
 {
-    let items: Vec<String> = args.into_iter().collect();
-    let explicit_mode = parse_mode_flag(&items);
+    let mut items: Vec<String> = args.into_iter().collect();
+    // TeraCopy places --move between --warp-list and the list path.
+    let teracopy_move = items.iter().any(|arg| arg == "--move");
+    items.retain(|arg| arg != "--move");
+    let explicit_mode =
+        parse_mode_flag(&items).or_else(|| teracopy_move.then(|| "move".to_string()));
 
     // #7: --warp-list <listfile> <target>
     if let Some(pos) = items.iter().position(|a| a == "--warp-list") {
@@ -288,6 +292,18 @@ mod tests {
         assert_eq!(parsed.mode.as_deref(), Some("move"));
         assert!(parsed.auto_start);
         assert_eq!(parsed.notice.as_deref(), Some("Loaded 2 · skipped 1 missing"));
+
+        let teracopy_move = parse_args([
+            "warp.exe".to_string(),
+            "--warp-list".to_string(),
+            "--move".to_string(),
+            tmp.to_string_lossy().to_string(),
+            r"D:\Target".to_string(),
+        ])
+        .expect("TeraCopy move arguments should parse");
+        assert_eq!(teracopy_move.mode.as_deref(), Some("move"));
+        assert_eq!(teracopy_move.sources.len(), 2);
+        assert!(teracopy_move.auto_start);
 
         let sync_parsed = parse_args([
             "warp.exe".to_string(),

@@ -40,7 +40,7 @@ export async function executeQueue(
   const batchErrors: string[] = [];
   const combined = await queue.run(async (job) => {
     await loadJobIntoTransfer(job, transfer, ui, shouldScan);
-    await transfer.startWarp();
+    await transfer.startWarp({ notify: false });
     if (transfer.errorLogs.length > 0) {
       for (const err of transfer.errorLogs) {
         if (batchErrors.length < 500) batchErrors.push(err);
@@ -51,6 +51,7 @@ export async function executeQueue(
   if (combined) {
     transfer.lastSummary = combined;
     transfer.errorLogs = batchErrors;
+    if (!combined.cancelled) void transfer.notifyDone(combined);
     return true;
   }
   return false;

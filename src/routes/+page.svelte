@@ -24,6 +24,7 @@
   import {
     setNormalWindow as setNormalWindowSvc,
     setCompactWindow as setCompactWindowSvc,
+    resizeCompactResult,
   } from "$lib/services/window";
   import { createKeyHandler } from "$lib/services/keyboard";
   import { attachDragDropListener } from "$lib/services/dragdrop";
@@ -56,6 +57,7 @@
   let explorerItemCount = $state(0);
   let explorerTarget = $state("");
   let explorerVerb = $state<"copy" | "move">("copy");
+  let compactSetup: Promise<void> = Promise.resolve();
 
   async function setNormalWindow() {
     await setNormalWindowSvc(ui);
@@ -81,9 +83,26 @@
     ui.showRecent = false;
     ui.showAppearance = false;
     if (!wasCompact) {
-      void setCompactWindowSvc();
+      compactSetup = setCompactWindowSvc();
     }
   }
+
+  $effect(() => {
+    document.documentElement.classList.toggle("explorer-compact", explorerMode);
+    return () => document.documentElement.classList.remove("explorer-compact");
+  });
+
+  $effect(() => {
+    if (
+      explorerMode &&
+      transfer.lastSummary &&
+      !transfer.lastSummary.errorMessage &&
+      !transfer.isProcessing &&
+      !queue.isRunning
+    ) {
+      void compactSetup.then(() => resizeCompactResult());
+    }
+  });
 
   function closeExplorerWindow() {
     if (transfer.isProcessing || queue.isRunning) {
@@ -319,7 +338,9 @@
   }
 </script>
 
-<Background />
+{#if !explorerMode}
+  <Background />
+{/if}
 
 {#if confirmMode}
   <ConfirmModal

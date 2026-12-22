@@ -48,7 +48,7 @@
   - Option B (future): add `RustCopyBackend` for this one file type — streaming `std::fs::copy` with 64 KB `BufReader` + progress callbacks, still via `TransferBackend`. Gate behind `>10 GiB` opt-in.
 
 - [ ] **Decision ADR**
-  - Write `docs/adr/006-single-file-parallel.md` choosing A for 2.0, B for 2.x. Update `README.md:269` verify note accordingly.
+  - Write `docs/adr/006-single-file-parallel.md` choosing A for 2.0, B for 2.x. Update `README.md` verify note accordingly.
 
 ### 8.3 Hash Verify — SHIPPED in v2.0
 
@@ -61,7 +61,7 @@
 ### 8.4 Polish Backlog (pick 2–3, 1 week)
 
 - [ ] **Per-shard `/Z` resume across restarts** (Phase 4.1 already adds `/Z` for USB/large — persist `ShardOutcome` to `localStorage` so crash → resume).
-- [ ] **Elevation prompt** for `Program Files` (`README.md:266` "No admin elevation") — `tauri_plugin_shell` + `runas` or document won't-fix.
+- [ ] **Elevation prompt** for `Program Files` (`README.md` "No admin elevation") — `tauri_plugin_shell` + `runas` or document won't-fix.
 - [ ] **Long-path 32k** — already `\\?\` (`preflight.rs:6`) + `/256` — add test with `260+` char path, assert no `ERROR 3 (0x00000003)`.
 - [ ] **Content-defined chunking** — deferred to 2.x, noted in the Future Work section of `docs/WHITEPAPER.md`.
 

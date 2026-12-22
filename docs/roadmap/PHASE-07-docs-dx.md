@@ -28,12 +28,12 @@
   - Add § for `JobObject` (Phase 4), perf budgets (Phase 5), CI gates (Phase 6).
 
 - [ ] **Add `docs/ARCHITECTURE.md` (1-page)**
-  - Auto-generated from `WHITEPAPER.md` §4 — `mermaid` diagram + file map (`README.md:200`).
+  - Auto-generated from `WHITEPAPER.md` §4 — `mermaid` diagram + file map (`README.md`).
 
 ### 7.2 Contributor Experience (1 day)
 
 - [ ] **`CONTRIBUTING.md` (new, root)**
-  - Prerequisites table (`README.md:138` Node 18+, Rust MSVC, VS 2022 Build Tools), `npm install` → `npm run dev` + `npm run tauri dev` (`README.md:168`), how to run tests (`npm test` + `cargo test --lib`), how to cut a release (`npm run release -- 1.x.y` dry-run).
+  - Prerequisites table (`README.md` Node 18+, Rust MSVC, VS 2022 Build Tools), `npm install` → `npm run dev` + `npm run tauri dev` (`README.md`), how to run tests (`npm test` + `cargo test --lib`), how to cut a release (`npm run release -- 1.x.y` dry-run).
 
 - [ ] **`SECURITY.md` (new)**
   - How to report vuln, what is/isn't in scope (unsigned installer by design), updater sig verification (`lib.rs:452`).

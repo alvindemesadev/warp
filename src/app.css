@@ -35,6 +35,11 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+html.explorer-compact,
+html.explorer-compact body {
+  background: transparent;
+}
+
 /* Thin, translucent scrollbars so overflow remains discoverable without visual clutter. */
 * {
   scrollbar-width: thin;

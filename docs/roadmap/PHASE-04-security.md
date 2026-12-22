@@ -49,7 +49,7 @@
 ### 4.3 Logging & Privacy (1 day)
 
 - [ ] **Structured, capped logging**
-  - Replace `log_event` (`logging.rs:12`) `OpenOptions::append` unbounded with: JSON lines, `level`, `event`, `shards`, `bytes`, **hashed** paths (SHA-256 first 8 hex) not raw `source`/`effective_dest` (`coordinator.rs:66`). Cap at 5 MB via rotation (`warp.log.1`). Keep `%TEMP%` location documented `README.md:274`.
+  - Replace `log_event` (`logging.rs:12`) `OpenOptions::append` unbounded with: JSON lines, `level`, `event`, `shards`, `bytes`, **hashed** paths (SHA-256 first 8 hex) not raw `source`/`effective_dest` (`coordinator.rs:66`). Cap at 5 MB via rotation (`warp.log.1`). Keep `%TEMP%` location documented `README.md`.
 
 - [ ] **Redact errors**
   - `warp-error` emit (`engine_seq.rs:177`) currently sends raw `t` — ensure no absolute user paths leak to notification body (`+page.svelte:320`).
